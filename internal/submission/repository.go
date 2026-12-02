@@ -45,6 +45,9 @@ func (r *gormRepository) CreateSubmissionWithAnswers(submission *Submission, ans
 		return nil
 	})
 	if err != nil {
+		if submission.ActivityID != nil && isUniqueViolation(err) {
+			return nil, ErrDuplicateActivitySubmission
+		}
 		return nil, err
 	}
 	return submission, nil
@@ -72,6 +75,31 @@ func (r *gormRepository) GetSubmissionsByUserID(userID uint, questionSetID *uint
 	return submissions, total, nil
 }
 
+func (r *gormRepository) GetSubmissionsByClassroomID(classroomID uint, activityID *uint, page, pageSize int) ([]Submission, int64, error) {
+	if r.db == nil {
+		return nil, 0, errors.New("database connection not established")
+	}
+
+	query := r.db.Model(&Submission{}).
+		Joins("JOIN classroom_activity ON classroom_activity.id = submission.activity_id").
+		Where("classroom_activity.classroom_id = ?", classroomID)
+	if activityID != nil {
+		query = query.Where("submission.activity_id = ?", *activityID)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var submissions []Submission
+	offset := (page - 1) * pageSize
+	if err := query.Offset(offset).Limit(pageSize).Order("submission.created_at DESC").Find(&submissions).Error; err != nil {
+		return nil, 0, err
+	}
+	return submissions, total, nil
+}
+
 func (r *gormRepository) GetSubmissionByID(submissionID uint, includes string) (*Submission, error) {
 	if r.db == nil {
 		return nil, errors.New("database connection not established")
@@ -91,4 +119,14 @@ func (r *gormRepository) GetSubmissionByID(submissionID uint, includes string) (
 		return nil, err
 	}
 	return &submission, nil
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return errors.Is(err, gorm.ErrDuplicatedKey) ||
+		strings.Contains(message, "unique constraint") ||
+		strings.Contains(message, "duplicate key")
 }

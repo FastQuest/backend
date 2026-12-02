@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flashquest/internal/appcontext"
+	"flashquest/internal/classroom"
 	"flashquest/pkg/apiresp"
 	"fmt"
 	"math"
@@ -30,6 +31,7 @@ func NewHandler(service Service) *Handler {
 // @Param submission body CreateSubmissionRequest true "Submission with user answers"
 // @Success 200 {object} Response "Successfully created submission"
 // @Failure 400 {string} string "Invalid JSON body or request format"
+// @Failure 409 {object} apiresp.ErrorResponse "The user already submitted to this activity"
 // @Failure 404 {string} string "Question set not found"
 // @Failure 500 {string} string "Internal server error"
 // @Security BearerAuth
@@ -70,6 +72,10 @@ func (h *Handler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, ErrInvalidSubmission) {
 			apiresp.WriteError(w, http.StatusBadRequest, "INVALID_SUBMISSION", err.Error())
+			return
+		}
+		if errors.Is(err, ErrDuplicateActivitySubmission) {
+			apiresp.WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
 			return
 		}
 		http.Error(w, fmt.Sprintf("Error creating submission: %v", err), http.StatusInternalServerError)
@@ -157,6 +163,7 @@ func (h *Handler) GetUserSubmissions(w http.ResponseWriter, r *http.Request) {
 // @Param include query string false "Comma-separated includes (user, answers)"
 // @Success 200 {object} Response "Successfully retrieved submission"
 // @Failure 401 {string} string "Unauthorized"
+// @Failure 403 {object} apiresp.ErrorResponse "Submission is not owned by the user or accessible through a classroom"
 // @Failure 404 {string} string "Submission not found"
 // @Failure 500 {string} string "Internal server error"
 // @Security BearerAuth
@@ -182,18 +189,93 @@ func (h *Handler) GetSubmission(w http.ResponseWriter, r *http.Request) {
 
 	includes := r.URL.Query().Get("include")
 
-	submission, err := h.service.GetSubmissionByID(uint(id), includes)
+	role, _ := appcontext.GetRole(r.Context())
+	submission, err := h.service.GetSubmissionByID(userID, role, uint(id), includes)
 	if err != nil {
+		if errors.Is(err, ErrSubmissionForbidden) {
+			apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Unauthorized")
+			return
+		}
 		apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Submission not found")
 		return
 	}
 
-	if submission.UserID != userID {
-		apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Unauthorized")
+	writeJSON(w, submission, http.StatusOK)
+}
+
+// GetClassroomSubmissions returns activity submissions to a classroom manager.
+// @Summary List classroom submissions
+// @Tags Submissions
+// @Produce json
+// @Param id path integer true "Classroom ID"
+// @Param activity_id query integer false "Filter by activity ID"
+// @Param page query integer false "Page number (default: 1)"
+// @Param perPage query integer false "Items per page (default: 10, max: 100)"
+// @Success 200 {object} ListResponse
+// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner, collaborator, or an admin can view results"
+// @Security BearerAuth
+// @Router /classrooms/{id}/submissions [get]
+func (h *Handler) GetClassroomSubmissions(w http.ResponseWriter, r *http.Request) {
+	userID, ok := appcontext.GetUserID(r.Context())
+	if !ok {
+		apiresp.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User ID not found in context")
+		return
+	}
+	role, _ := appcontext.GetRole(r.Context())
+
+	classroomID, err := strconv.ParseUint(mux.Vars(r)["id"], 10, 32)
+	if err != nil || classroomID == 0 {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid classroom ID")
 		return
 	}
 
-	writeJSON(w, submission, http.StatusOK)
+	queryParams := r.URL.Query()
+	var activityID *uint
+	if value := queryParams.Get("activity_id"); value != "" {
+		parsed, err := strconv.ParseUint(value, 10, 32)
+		if err != nil || parsed == 0 {
+			apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid activity_id")
+			return
+		}
+		parsedID := uint(parsed)
+		activityID = &parsedID
+	}
+
+	page := 1
+	pageSize := 10
+	if value := queryParams.Get("page"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	if value := queryParams.Get("perPage"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 && parsed <= 100 {
+			pageSize = parsed
+		}
+	}
+
+	submissions, total, err := h.service.GetClassroomSubmissions(userID, role, uint(classroomID), activityID, page, pageSize)
+	if err != nil {
+		switch {
+		case errors.Is(err, classroom.ErrForbidden):
+			apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Only classroom managers can view results")
+		case errors.Is(err, classroom.ErrNotFound):
+			apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Classroom not found")
+		default:
+			apiresp.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Request failed")
+		}
+		return
+	}
+
+	writeJSON(w, ListResponse{
+		Data: submissions,
+		Pagination: PaginationResponse{
+			Total:       total,
+			PerPage:     pageSize,
+			CurrentPage: page,
+			LastPage:    int(math.Ceil(float64(total) / float64(pageSize))),
+		},
+	}, http.StatusOK)
 }
 
 func writeJSON(w http.ResponseWriter, payload any, status int) {

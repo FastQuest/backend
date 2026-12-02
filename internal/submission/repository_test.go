@@ -1,6 +1,7 @@
 package submission
 
 import (
+	"errors"
 	"testing"
 
 	"flashquest/internal/answer"
@@ -93,4 +94,81 @@ func TestCreateSubmissionWithAnswersRollsBackTogether(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("expected submission to roll back with failed answer, got %d rows", count)
 	}
+}
+
+func TestActivitySubmissionIsUniquePerUserAndIndependentSubmissionsRemainAllowed(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(&Submission{}); err != nil {
+		t.Fatalf("migrate submission model: %v", err)
+	}
+
+	repository := NewRepository(db)
+	activityID := uint(42)
+	first := &Submission{UserID: 7, QuestionSetID: 9, ActivityID: &activityID}
+	if _, err := repository.CreateSubmissionWithAnswers(first, nil); err != nil {
+		t.Fatalf("create first activity submission: %v", err)
+	}
+	duplicate := &Submission{UserID: 7, QuestionSetID: 9, ActivityID: &activityID}
+	if _, err := repository.CreateSubmissionWithAnswers(duplicate, nil); !errors.Is(err, ErrDuplicateActivitySubmission) {
+		t.Fatalf("expected duplicate activity submission error, got %v", err)
+	}
+
+	independent := &Submission{UserID: 7, QuestionSetID: 9}
+	if _, err := repository.CreateSubmissionWithAnswers(independent, nil); err != nil {
+		t.Fatalf("create independent submission: %v", err)
+	}
+	if _, err := repository.CreateSubmissionWithAnswers(&Submission{UserID: 7, QuestionSetID: 9}, nil); err != nil {
+		t.Fatalf("independent submissions should remain repeatable: %v", err)
+	}
+}
+
+func TestGetSubmissionsByClassroomFiltersLinkedActivities(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(&Submission{}); err != nil {
+		t.Fatalf("migrate submission model: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE classroom_activity (id INTEGER PRIMARY KEY, classroom_id INTEGER NOT NULL)`).Error; err != nil {
+		t.Fatalf("create classroom activity table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO classroom_activity (id, classroom_id) VALUES (10, 1), (20, 2)`).Error; err != nil {
+		t.Fatalf("insert classroom activities: %v", err)
+	}
+
+	for _, record := range []Submission{
+		{UserID: 1, QuestionSetID: 3, ActivityID: uintPointer(10)},
+		{UserID: 2, QuestionSetID: 3, ActivityID: uintPointer(10)},
+		{UserID: 3, QuestionSetID: 3, ActivityID: uintPointer(20)},
+		{UserID: 4, QuestionSetID: 3},
+	} {
+		if err := db.Create(&record).Error; err != nil {
+			t.Fatalf("create submission: %v", err)
+		}
+	}
+
+	submissions, total, err := NewRepository(db).GetSubmissionsByClassroomID(1, nil, 1, 10)
+	if err != nil {
+		t.Fatalf("list classroom submissions: %v", err)
+	}
+	if total != 2 || len(submissions) != 2 {
+		t.Fatalf("expected only the two submissions linked to classroom 1, got total=%d submissions=%#v", total, submissions)
+	}
+
+	activityID := uint(10)
+	submissions, total, err = NewRepository(db).GetSubmissionsByClassroomID(1, &activityID, 1, 10)
+	if err != nil {
+		t.Fatalf("list activity submissions: %v", err)
+	}
+	if total != 2 || len(submissions) != 2 {
+		t.Fatalf("expected activity filter to return its two submissions, got total=%d submissions=%#v", total, submissions)
+	}
+}
+
+func uintPointer(value uint) *uint {
+	return &value
 }

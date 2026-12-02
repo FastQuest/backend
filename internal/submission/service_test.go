@@ -12,9 +12,10 @@ import (
 )
 
 type stubRepository struct {
-	submission *Submission
-	answers    []answer.Answer
-	err        error
+	submission               *Submission
+	answers                  []answer.Answer
+	err                      error
+	classroomSubmissionCalls int
 }
 
 func (r *stubRepository) CreateSubmission(submission *Submission) (*Submission, error) {
@@ -43,8 +44,13 @@ func (r *stubRepository) GetSubmissionsByUserID(uint, *uint, int, int) ([]Submis
 	return nil, 0, nil
 }
 
+func (r *stubRepository) GetSubmissionsByClassroomID(uint, *uint, int, int) ([]Submission, int64, error) {
+	r.classroomSubmissionCalls++
+	return nil, 0, nil
+}
+
 func (r *stubRepository) GetSubmissionByID(uint, string) (*Submission, error) {
-	return nil, nil
+	return r.submission, nil
 }
 
 type stubQuestionOptionService struct {
@@ -75,14 +81,23 @@ type stubQuestionSetService struct {
 
 type stubActivityService struct {
 	classroom.Service
-	context *classroom.SubmissionContext
-	err     error
-	calls   int
+	context    *classroom.SubmissionContext
+	err        error
+	calls      int
+	managerErr error
 }
 
 func (s *stubActivityService) GetSubmissionContext(uint, uint) (*classroom.SubmissionContext, error) {
 	s.calls++
 	return s.context, s.err
+}
+
+func (s *stubActivityService) CanManageActivity(uint, string, uint) error {
+	return s.managerErr
+}
+
+func (s *stubActivityService) CanManageClassroom(uint, string, uint) error {
+	return s.managerErr
 }
 
 func (s *stubQuestionSetService) GetQuestionSet(id string, _ []string) (questionset.Response, error) {
@@ -271,5 +286,52 @@ func TestActivitySubmissionRejectsInactiveOrUnauthorizedParticipant(t *testing.T
 	}
 	if repository.submission != nil {
 		t.Fatal("expected unauthorized activity submission not to be persisted")
+	}
+}
+
+func TestSubmissionDetailsAllowOwnerAndClassManagersOnly(t *testing.T) {
+	activityID := uint(7)
+	repository := &stubRepository{submission: &Submission{
+		ID: 19, UserID: 20, ActivityID: &activityID,
+	}}
+	activityService := &stubActivityService{}
+	service := NewService(repository, &stubQuestionOptionService{}, &stubQuestionSetService{}, activityService)
+
+	if _, err := service.GetSubmissionByID(20, "Aluno", 19, ""); err != nil {
+		t.Fatalf("submission owner should be allowed: %v", err)
+	}
+	if _, err := service.GetSubmissionByID(30, "Aluno", 19, ""); err != nil {
+		t.Fatalf("class manager should be allowed: %v", err)
+	}
+
+	activityService.managerErr = classroom.ErrForbidden
+	if _, err := service.GetSubmissionByID(30, "Aluno", 19, ""); !errors.Is(err, ErrSubmissionForbidden) {
+		t.Fatalf("expected unrelated user to be denied, got %v", err)
+	}
+
+	repository.submission.ActivityID = nil
+	if _, err := service.GetSubmissionByID(30, "Aluno", 19, ""); !errors.Is(err, ErrSubmissionForbidden) {
+		t.Fatalf("expected unrelated user to be denied an independent submission, got %v", err)
+	}
+}
+
+func TestClassroomResultsRequireManagerAccess(t *testing.T) {
+	repository := &stubRepository{}
+	activityService := &stubActivityService{}
+	service := NewService(repository, &stubQuestionOptionService{}, &stubQuestionSetService{}, activityService)
+
+	if _, _, err := service.GetClassroomSubmissions(4, "Aluno", 12, nil, 1, 10); err != nil {
+		t.Fatalf("class manager should be able to list classroom results: %v", err)
+	}
+	if repository.classroomSubmissionCalls != 1 {
+		t.Fatalf("expected authorized results query, got %d calls", repository.classroomSubmissionCalls)
+	}
+
+	activityService.managerErr = classroom.ErrForbidden
+	if _, _, err := service.GetClassroomSubmissions(5, "Aluno", 12, nil, 1, 10); !errors.Is(err, classroom.ErrForbidden) {
+		t.Fatalf("expected unrelated user to be denied classroom results, got %v", err)
+	}
+	if repository.classroomSubmissionCalls != 1 {
+		t.Fatalf("unauthorized result request must not query submissions, got %d calls", repository.classroomSubmissionCalls)
 	}
 }

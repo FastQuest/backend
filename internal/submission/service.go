@@ -149,10 +149,35 @@ func (s *service) GetSubmissionsByUserID(userID uint, questionSetID *uint, page,
 	return toResponses(submissions), total, nil
 }
 
-func (s *service) GetSubmissionByID(submissionID uint, includes string) (*Response, error) {
+func (s *service) GetClassroomSubmissions(actorID uint, role string, classroomID uint, activityID *uint, page, pageSize int) ([]Response, int64, error) {
+	if s.activityService == nil {
+		return nil, 0, classroom.ErrForbidden
+	}
+	if err := s.activityService.CanManageClassroom(actorID, role, classroomID); err != nil {
+		return nil, 0, err
+	}
+	submissions, total, err := s.repository.GetSubmissionsByClassroomID(classroomID, activityID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	return toResponses(submissions), total, nil
+}
+
+func (s *service) GetSubmissionByID(actorID uint, role string, submissionID uint, includes string) (*Response, error) {
 	submission, err := s.repository.GetSubmissionByID(submissionID, includes)
 	if err != nil {
 		return nil, err
+	}
+	if submission.UserID != actorID && role != "Admin" {
+		if submission.ActivityID == nil || s.activityService == nil {
+			return nil, ErrSubmissionForbidden
+		}
+		if err := s.activityService.CanManageActivity(actorID, role, *submission.ActivityID); err != nil {
+			if errors.Is(err, classroom.ErrForbidden) || errors.Is(err, classroom.ErrNotFound) {
+				return nil, ErrSubmissionForbidden
+			}
+			return nil, err
+		}
 	}
 
 	response := toResponse(*submission)
