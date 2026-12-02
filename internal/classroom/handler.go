@@ -77,7 +77,7 @@ func (h *Handler) ListClassrooms(w http.ResponseWriter, r *http.Request) {
 // @Success 204 "Classroom status updated"
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid JSON body, classroom ID, or status"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
-// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can update its status"
+// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner, a collaborator, or an admin can update its status"
 // @Failure 404 {object} apiresp.ErrorResponse "Classroom not found"
 // @Failure 500 {object} apiresp.ErrorResponse "Internal server error"
 // @Security BearerAuth
@@ -113,7 +113,7 @@ func (h *Handler) UpdateClassroomStatus(w http.ResponseWriter, r *http.Request) 
 // @Success 201 {object} ParticipantResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid JSON body, classroom ID, or user ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
-// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can add participants, and the classroom must be active"
+// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner, a collaborator, or an admin can add participants, and the classroom must be active"
 // @Failure 404 {object} apiresp.ErrorResponse "Classroom not found"
 // @Failure 409 {object} apiresp.ErrorResponse "User is already a participant"
 // @Failure 500 {object} apiresp.ErrorResponse "Internal server error"
@@ -149,7 +149,7 @@ func (h *Handler) AddParticipant(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {array} ParticipantResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid classroom ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
-// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can list participants"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can list participants"
 // @Failure 404 {object} apiresp.ErrorResponse "Classroom not found"
 // @Failure 500 {object} apiresp.ErrorResponse "Internal server error"
 // @Security BearerAuth
@@ -171,6 +171,96 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusOK)
 }
 
+// AddCollaborator grants a user classroom management access.
+// @Summary Add a classroom collaborator
+// @Tags Classrooms
+// @Accept json
+// @Produce json
+// @Param id path int true "Classroom ID"
+// @Param collaborator body AddCollaboratorRequest true "User to add as collaborator"
+// @Success 201 {object} CollaboratorResponse
+// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can manage collaborators"
+// @Failure 409 {object} apiresp.ErrorResponse "User is already a collaborator"
+// @Security BearerAuth
+// @Router /classrooms/{id}/collaborators [post]
+func (h *Handler) AddCollaborator(w http.ResponseWriter, r *http.Request) {
+	var request AddCollaboratorRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON body")
+		return
+	}
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	response, err := h.service.AddCollaborator(userID, role, classroomID, request.UserID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusCreated)
+}
+
+// ListCollaborators lists active collaborators in a classroom.
+// @Summary List classroom collaborators
+// @Tags Classrooms
+// @Produce json
+// @Param id path int true "Classroom ID"
+// @Success 200 {array} CollaboratorResponse
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can list collaborators"
+// @Security BearerAuth
+// @Router /classrooms/{id}/collaborators [get]
+func (h *Handler) ListCollaborators(w http.ResponseWriter, r *http.Request) {
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	response, err := h.service.ListCollaborators(userID, role, classroomID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusOK)
+}
+
+// RemoveCollaborator revokes a user's classroom management access.
+// @Summary Remove a classroom collaborator
+// @Tags Classrooms
+// @Param id path int true "Classroom ID"
+// @Param userID path int true "Collaborator user ID"
+// @Success 204 "Collaborator removed"
+// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can manage collaborators"
+// @Failure 404 {object} apiresp.ErrorResponse "Collaborator not found"
+// @Security BearerAuth
+// @Router /classrooms/{id}/collaborators/{userID} [delete]
+func (h *Handler) RemoveCollaborator(w http.ResponseWriter, r *http.Request) {
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	collaboratorID, ok := pathID(w, r, "userID")
+	if !ok {
+		return
+	}
+	if err := h.service.RemoveCollaborator(userID, role, classroomID, collaboratorID); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // CreateActivity creates an activity from a question set and saves an immutable snapshot.
 // @Summary Create a classroom activity
 // @Tags Classrooms
@@ -181,7 +271,7 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 // @Success 201 {object} ActivityResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid JSON body, classroom ID, title, or question set ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
-// @Failure 403 {object} apiresp.ErrorResponse "Only the classroom owner or an admin can create activities; classroom or question set is inactive or inaccessible"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can create activities; classroom or question set is inactive or inaccessible"
 // @Failure 404 {object} apiresp.ErrorResponse "Classroom or usable question set not found"
 // @Failure 500 {object} apiresp.ErrorResponse "Internal server error"
 // @Security BearerAuth
@@ -268,6 +358,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrQuestionSetForbidden):
 		apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
 	case errors.Is(err, ErrDuplicateParticipant):
+		apiresp.WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
+	case errors.Is(err, ErrDuplicateCollaborator):
 		apiresp.WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, ErrInactiveClassroom), errors.Is(err, ErrInactiveActivity), errors.Is(err, ErrNotActiveParticipant):
 		apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())

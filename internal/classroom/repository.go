@@ -20,7 +20,9 @@ func (r *gormRepository) ListClassroomsForUser(userID uint) ([]Classroom, error)
 	var classrooms []Classroom
 	err := r.db.Model(&Classroom{}).
 		Joins("LEFT JOIN classroom_participant cp ON cp.classroom_id = classroom.id AND cp.user_id = ? AND cp.status = ?", userID, StatusActive).
-		Where("classroom.creator_id = ? OR cp.id IS NOT NULL", userID).
+		Joins("LEFT JOIN classroom_collaborator cc ON cc.classroom_id = classroom.id AND cc.user_id = ? AND cc.status = ?", userID, StatusActive).
+		Where("classroom.creator_id = ? OR cp.id IS NOT NULL OR cc.id IS NOT NULL", userID).
+		Distinct("classroom.*").
 		Order("classroom.created_at DESC").
 		Find(&classrooms).Error
 	return classrooms, err
@@ -65,6 +67,71 @@ func (r *gormRepository) ListParticipants(classroomID uint) ([]Participant, erro
 	var participants []Participant
 	err := r.db.Where("classroom_id = ?", classroomID).Order("created_at ASC").Find(&participants).Error
 	return participants, err
+}
+
+func (r *gormRepository) AddCollaborator(classroomID, userID uint) (*Collaborator, error) {
+	var collaborator Collaborator
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var classroom Classroom
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&classroom, classroomID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if classroom.Status != StatusActive {
+			return ErrInactiveClassroom
+		}
+
+		err := tx.Where("classroom_id = ? AND user_id = ?", classroomID, userID).First(&collaborator).Error
+		if err == nil {
+			if collaborator.Status == StatusActive {
+				return ErrDuplicateCollaborator
+			}
+			collaborator.Status = StatusActive
+			return tx.Save(&collaborator).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		collaborator = Collaborator{ClassroomID: classroomID, UserID: userID, Status: StatusActive}
+		return tx.Create(&collaborator).Error
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicateCollaborator
+		}
+		return nil, err
+	}
+	return &collaborator, nil
+}
+
+func (r *gormRepository) ListCollaborators(classroomID uint) ([]Collaborator, error) {
+	var collaborators []Collaborator
+	err := r.db.Where("classroom_id = ? AND status = ?", classroomID, StatusActive).
+		Order("created_at ASC").Find(&collaborators).Error
+	return collaborators, err
+}
+
+func (r *gormRepository) RemoveCollaborator(classroomID, userID uint) error {
+	result := r.db.Model(&Collaborator{}).
+		Where("classroom_id = ? AND user_id = ? AND status = ?", classroomID, userID, StatusActive).
+		Update("status", StatusInactive)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *gormRepository) IsCollaborator(classroomID, userID uint) (bool, error) {
+	var count int64
+	err := r.db.Model(&Collaborator{}).
+		Where("classroom_id = ? AND user_id = ? AND status = ?", classroomID, userID, StatusActive).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func (r *gormRepository) CreateActivity(classroomID, questionSetID, createdBy uint, title string, allowPrivateQuestionSet bool) (*Activity, error) {
@@ -209,13 +276,27 @@ func (r *gormRepository) GetSubmissionContext(activityID, userID uint) (*Submiss
 	return context, nil
 }
 
+func (r *gormRepository) GetActivityClassroomID(activityID uint) (uint, error) {
+	var activity Activity
+	err := r.db.Select("classroom_id").First(&activity, activityID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return activity.ClassroomID, nil
+}
+
 func (r *gormRepository) ListActivitiesForUser(classroomID, userID uint, allowAdmin bool) ([]Activity, error) {
 	var activities []Activity
 	err := r.db.Model(&Activity{}).
 		Joins("JOIN classroom ON classroom.id = classroom_activity.classroom_id").
 		Joins("LEFT JOIN classroom_participant cp ON cp.classroom_id = classroom.id AND cp.user_id = ? AND cp.status = ?", userID, StatusActive).
+		Joins("LEFT JOIN classroom_collaborator cc ON cc.classroom_id = classroom.id AND cc.user_id = ? AND cc.status = ?", userID, StatusActive).
 		Where("classroom_activity.classroom_id = ?", classroomID).
-		Where("classroom.status = ? AND (classroom.creator_id = ? OR cp.id IS NOT NULL OR ?)", StatusActive, userID, allowAdmin).
+		Where("classroom.status = ? AND (classroom.creator_id = ? OR cp.id IS NOT NULL OR cc.id IS NOT NULL OR ?)", StatusActive, userID, allowAdmin).
+		Distinct("classroom_activity.*").
 		Preload("Version").
 		Preload("Version.Questions", func(db *gorm.DB) *gorm.DB { return db.Order("position ASC") }).
 		Preload("Version.Questions.Options", func(db *gorm.DB) *gorm.DB { return db.Order("position ASC") }).

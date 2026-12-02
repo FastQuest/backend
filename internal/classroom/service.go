@@ -79,6 +79,57 @@ func (s *service) ListParticipants(actorID uint, role string, classroomID uint) 
 	return responses, nil
 }
 
+func (s *service) AddCollaborator(actorID uint, role string, classroomID, userID uint) (CollaboratorResponse, error) {
+	if userID == 0 || classroomID == 0 {
+		return CollaboratorResponse{}, ErrInvalidRequest
+	}
+	if err := s.authorizeOwner(actorID, role, classroomID); err != nil {
+		return CollaboratorResponse{}, err
+	}
+	collaborator, err := s.repository.AddCollaborator(classroomID, userID)
+	if err != nil {
+		return CollaboratorResponse{}, err
+	}
+	return collaboratorResponse(*collaborator), nil
+}
+
+func (s *service) ListCollaborators(actorID uint, role string, classroomID uint) ([]CollaboratorResponse, error) {
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return nil, err
+	}
+	collaborators, err := s.repository.ListCollaborators(classroomID)
+	if err != nil {
+		return nil, err
+	}
+	responses := make([]CollaboratorResponse, len(collaborators))
+	for i, item := range collaborators {
+		responses[i] = collaboratorResponse(item)
+	}
+	return responses, nil
+}
+
+func (s *service) RemoveCollaborator(actorID uint, role string, classroomID, userID uint) error {
+	if userID == 0 || classroomID == 0 {
+		return ErrInvalidRequest
+	}
+	if err := s.authorizeOwner(actorID, role, classroomID); err != nil {
+		return err
+	}
+	return s.repository.RemoveCollaborator(classroomID, userID)
+}
+
+func (s *service) CanManageClassroom(actorID uint, role string, classroomID uint) error {
+	return s.authorizeManager(actorID, role, classroomID)
+}
+
+func (s *service) CanManageActivity(actorID uint, role string, activityID uint) error {
+	classroomID, err := s.repository.GetActivityClassroomID(activityID)
+	if err != nil {
+		return err
+	}
+	return s.authorizeManager(actorID, role, classroomID)
+}
+
 func (s *service) CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string) (ActivityResponse, error) {
 	title = strings.TrimSpace(title)
 	if classroomID == 0 || questionSetID == 0 || title == "" {
@@ -114,7 +165,29 @@ func (s *service) authorizeManager(actorID uint, role string, classroomID uint) 
 	if actorID == 0 {
 		return ErrForbidden
 	}
-	if role != "Admin" && role != "Professor" {
+	var classroom Classroom
+	err := s.db.Select("id", "creator_id").First(&classroom, classroomID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if role == "Admin" || classroom.CreatorID == actorID {
+		return nil
+	}
+	collaborator, err := s.repository.IsCollaborator(classroomID, actorID)
+	if err != nil {
+		return err
+	}
+	if !collaborator {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (s *service) authorizeOwner(actorID uint, role string, classroomID uint) error {
+	if actorID == 0 {
 		return ErrForbidden
 	}
 	var classroom Classroom
@@ -137,6 +210,10 @@ func classroomResponse(item Classroom) ClassroomResponse {
 
 func participantResponse(item Participant) ParticipantResponse {
 	return ParticipantResponse{UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt}
+}
+
+func collaboratorResponse(item Collaborator) CollaboratorResponse {
+	return CollaboratorResponse{UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt}
 }
 
 func activityResponse(item Activity) ActivityResponse {

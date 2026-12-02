@@ -4,6 +4,7 @@ import "time"
 
 const (
 	StatusActive   = "active"
+	StatusInactive = "inactive"
 	StatusArchived = "archived"
 )
 
@@ -28,6 +29,17 @@ type Participant struct {
 }
 
 func (Participant) TableName() string { return "classroom_participant" }
+
+type Collaborator struct {
+	ID          uint   `gorm:"primaryKey"`
+	ClassroomID uint   `gorm:"not null"`
+	UserID      uint   `gorm:"not null"`
+	Status      string `gorm:"not null"`
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (Collaborator) TableName() string { return "classroom_collaborator" }
 
 type QuestionSetVersion struct {
 	ID            uint `gorm:"primaryKey"`

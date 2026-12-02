@@ -57,13 +57,53 @@ func openClassroomTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("open sqlite database: %v", err)
 	}
 	if err := db.AutoMigrate(
-		&testUser{}, &Classroom{}, &Participant{}, &QuestionSetVersion{},
+		&testUser{}, &Classroom{}, &Participant{}, &Collaborator{}, &QuestionSetVersion{},
 		&VersionQuestion{}, &VersionOption{}, &Activity{}, &testQuestionSet{},
 		&testQuestionSetQuestion{}, &testQuestion{}, &testQuestionOption{},
 	); err != nil {
 		t.Fatalf("migrate test models: %v", err)
 	}
 	return db
+}
+
+func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.T) {
+	db := openClassroomTestDB(t)
+	users := make([]testUser, 4)
+	for i := range users {
+		if err := db.Create(&users[i]).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Biology", CreatorID: users[0].ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+
+	repository := NewRepository(db)
+	service := NewService(repository, db)
+	if _, err := service.AddCollaborator(users[0].ID, "Aluno", classroom.ID, users[1].ID); err != nil {
+		t.Fatalf("owner adds collaborator: %v", err)
+	}
+	if _, err := service.AddParticipant(users[1].ID, "Aluno", classroom.ID, users[2].ID); err != nil {
+		t.Fatalf("collaborator adds participant: %v", err)
+	}
+	participants, err := service.ListParticipants(users[1].ID, "Aluno", classroom.ID)
+	if err != nil || len(participants) != 1 {
+		t.Fatalf("collaborator lists participants: participants=%v err=%v", participants, err)
+	}
+
+	if _, err := service.AddCollaborator(users[1].ID, "Aluno", classroom.ID, users[3].ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected collaborator not to grant access, got %v", err)
+	}
+	if err := service.RemoveCollaborator(users[0].ID, "Aluno", classroom.ID, users[1].ID); err != nil {
+		t.Fatalf("owner removes collaborator: %v", err)
+	}
+	if err := service.UpdateClassroomStatus(users[1].ID, "Aluno", classroom.ID, StatusArchived); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected removed collaborator to lose management access, got %v", err)
+	}
+	if err := service.UpdateClassroomStatus(users[3].ID, "Aluno", classroom.ID, StatusArchived); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected unrelated user to be denied, got %v", err)
+	}
 }
 
 func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
