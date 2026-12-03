@@ -47,7 +47,8 @@ type testQuestionOption struct {
 func (testQuestionOption) TableName() string { return "question_option" }
 
 type testUser struct {
-	ID uint `gorm:"primaryKey"`
+	ID   uint `gorm:"primaryKey"`
+	Name string
 }
 
 func (testUser) TableName() string { return "users" }
@@ -224,7 +225,7 @@ func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.
 	if _, err := service.AddParticipant(users[1].ID, "Aluno", classroom.ID, users[2].ID); err != nil {
 		t.Fatalf("collaborator adds participant: %v", err)
 	}
-	participants, err := service.ListParticipants(users[1].ID, "Aluno", classroom.ID)
+	participants, err := service.ListParticipants(users[1].ID, "Aluno", classroom.ID, false)
 	if err != nil || len(participants) != 1 {
 		t.Fatalf("collaborator lists participants: participants=%v err=%v", participants, err)
 	}
@@ -240,6 +241,41 @@ func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.
 	}
 	if err := service.UpdateClassroomStatus(users[3].ID, "Aluno", classroom.ID, StatusArchived); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected unrelated user to be denied, got %v", err)
+	}
+}
+
+func TestListParticipantsIncludesNamesOnlyWhenRequested(t *testing.T) {
+	db := openClassroomTestDB(t)
+	owner := testUser{Name: "Responsavel"}
+	participantUser := testUser{Name: "Ana Participante"}
+	for _, user := range []*testUser{&owner, &participantUser} {
+		if err := db.Create(user).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Biology", CreatorID: owner.ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	if _, err := NewRepository(db).AddParticipant(classroom.ID, participantUser.ID); err != nil {
+		t.Fatalf("add participant: %v", err)
+	}
+
+	service := NewService(NewRepository(db), db)
+	withoutName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, false)
+	if err != nil {
+		t.Fatalf("list participants without names: %v", err)
+	}
+	if len(withoutName) != 1 || withoutName[0].Name != "" || withoutName[0].UserID != participantUser.ID {
+		t.Fatalf("unexpected default participant response: %#v", withoutName)
+	}
+
+	withName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, true)
+	if err != nil {
+		t.Fatalf("list participants with names: %v", err)
+	}
+	if len(withName) != 1 || withName[0].Name != "Ana Participante" || withName[0].UserID != participantUser.ID {
+		t.Fatalf("expected participant name in response: %#v", withName)
 	}
 }
 

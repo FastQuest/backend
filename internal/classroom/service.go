@@ -65,9 +65,22 @@ func (s *service) AddParticipant(actorID uint, role string, classroomID, userID 
 	return participantResponse(*participant), nil
 }
 
-func (s *service) ListParticipants(actorID uint, role string, classroomID uint) ([]ParticipantResponse, error) {
+func (s *service) ListParticipants(actorID uint, role string, classroomID uint, includeName bool) ([]ParticipantResponse, error) {
 	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
 		return nil, err
+	}
+	if includeName {
+		participants, err := s.repository.ListParticipantsWithNames(classroomID)
+		if err != nil {
+			return nil, err
+		}
+		responses := make([]ParticipantResponse, len(participants))
+		for i, item := range participants {
+			responses[i] = ParticipantResponse{
+				UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt, Name: item.Name,
+			}
+		}
+		return responses, nil
 	}
 	participants, err := s.repository.ListParticipants(classroomID)
 	if err != nil {

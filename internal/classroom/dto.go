@@ -43,6 +43,7 @@ type ParticipantResponse struct {
 	UserID    uint      `json:"user_id"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
+	Name      string    `json:"name,omitempty"`
 }
 
 type InvitationResponse struct {

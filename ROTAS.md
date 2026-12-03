@@ -61,7 +61,7 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | `GET` | `/classrooms` | Protegido | Lista turmas do usuário autenticado (criadas, com participação ativa ou como colaborador). |
 | `PUT` | `/classrooms/{id}/status` | Responsável/colaborador/Admin | Ativa ou arquiva uma turma (`active` ou `archived`). |
 | `POST` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Adiciona um usuário como participante da turma. |
-| `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes da turma. |
+| `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes; `?include=name` inclui o nome sem retornar e-mail. |
 | `POST` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Cria convite para participante; expira em sete dias. |
 | `DELETE` | `/classrooms/{id}/invitations/{invitationID}` | Responsável/colaborador/Admin | Revoga convite pendente. |
 | `POST` | `/classroom-invitations/{id}/accept` | Usuário convidado | Aceita convite válido e cria participação ativa. |

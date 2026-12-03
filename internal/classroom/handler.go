@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"flashquest/internal/appcontext"
 	"flashquest/pkg/apiresp"
@@ -146,6 +147,7 @@ func (h *Handler) AddParticipant(w http.ResponseWriter, r *http.Request) {
 // @Tags Classrooms
 // @Produce json
 // @Param id path int true "Classroom ID"
+// @Param include query string false "Optional fields to include (name)"
 // @Success 200 {array} ParticipantResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid classroom ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
@@ -163,7 +165,14 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	response, err := h.service.ListParticipants(userID, role, classroomID)
+	includeName := false
+	for _, include := range strings.Split(r.URL.Query().Get("include"), ",") {
+		if strings.TrimSpace(include) == "name" {
+			includeName = true
+			break
+		}
+	}
+	response, err := h.service.ListParticipants(userID, role, classroomID, includeName)
 	if err != nil {
 		writeDomainError(w, err)
 		return

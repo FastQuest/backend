@@ -30,6 +30,13 @@ type Participant struct {
 
 func (Participant) TableName() string { return "classroom_participant" }
 
+type ParticipantWithName struct {
+	UserID    uint
+	Status    string
+	CreatedAt time.Time
+	Name      string
+}
+
 type Invitation struct {
 	ID          uint      `gorm:"primaryKey"`
 	ClassroomID uint      `gorm:"not null"`

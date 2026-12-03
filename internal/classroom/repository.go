@@ -70,6 +70,17 @@ func (r *gormRepository) ListParticipants(classroomID uint) ([]Participant, erro
 	return participants, err
 }
 
+func (r *gormRepository) ListParticipantsWithNames(classroomID uint) ([]ParticipantWithName, error) {
+	var participants []ParticipantWithName
+	err := r.db.Table("classroom_participant").
+		Select("classroom_participant.user_id, classroom_participant.status, classroom_participant.created_at, users.name").
+		Joins("JOIN users ON users.id = classroom_participant.user_id").
+		Where("classroom_participant.classroom_id = ?", classroomID).
+		Order("classroom_participant.created_at ASC").
+		Scan(&participants).Error
+	return participants, err
+}
+
 func (r *gormRepository) CreateInvitation(invitation *Invitation) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var classroom Classroom
