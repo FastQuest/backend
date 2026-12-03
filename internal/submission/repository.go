@@ -6,6 +6,7 @@ import (
 
 	"flashquest/internal/answer"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type gormRepository struct {
@@ -17,13 +18,7 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *gormRepository) CreateSubmission(submission *Submission) (*Submission, error) {
-	if r.db == nil {
-		return nil, errors.New("database connection not established")
-	}
-	if err := r.db.Create(submission).Error; err != nil {
-		return nil, err
-	}
-	return submission, nil
+	return r.CreateSubmissionWithAnswers(submission, nil)
 }
 
 func (r *gormRepository) CreateSubmissionWithAnswers(submission *Submission, answers []answer.Answer) (*Submission, error) {
@@ -31,6 +26,27 @@ func (r *gormRepository) CreateSubmissionWithAnswers(submission *Submission, ans
 		return nil, errors.New("database connection not established")
 	}
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if submission.ActivityID != nil {
+			var activity struct {
+				ID uint
+			}
+			if err := tx.Table("classroom_activity").
+				Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id").
+				First(&activity, *submission.ActivityID).Error; err != nil {
+				return err
+			}
+			var existing int64
+			if err := tx.Model(&Submission{}).
+				Where("user_id = ? AND activity_id = ?", submission.UserID, *submission.ActivityID).
+				Count(&existing).Error; err != nil {
+				return err
+			}
+			if existing > 0 {
+				return ErrDuplicateActivitySubmission
+			}
+			submission.ActivitySubmissionLocked = true
+		}
 		if err := tx.Create(submission).Error; err != nil {
 			return err
 		}
@@ -45,7 +61,8 @@ func (r *gormRepository) CreateSubmissionWithAnswers(submission *Submission, ans
 		return nil
 	})
 	if err != nil {
-		if submission.ActivityID != nil && isUniqueViolation(err) {
+		if errors.Is(err, ErrDuplicateActivitySubmission) ||
+			(submission.ActivitySubmissionLocked && isUniqueViolation(err)) {
 			return nil, ErrDuplicateActivitySubmission
 		}
 		return nil, err

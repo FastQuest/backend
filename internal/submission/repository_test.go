@@ -2,6 +2,8 @@ package submission
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	"flashquest/internal/answer"
@@ -104,6 +106,12 @@ func TestActivitySubmissionIsUniquePerUserAndIndependentSubmissionsRemainAllowed
 	if err := db.AutoMigrate(&Submission{}); err != nil {
 		t.Fatalf("migrate submission model: %v", err)
 	}
+	if err := db.Exec(`CREATE TABLE classroom_activity (id INTEGER PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("create classroom activity table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO classroom_activity (id) VALUES (42)`).Error; err != nil {
+		t.Fatalf("insert classroom activity: %v", err)
+	}
 
 	repository := NewRepository(db)
 	activityID := uint(42)
@@ -122,6 +130,104 @@ func TestActivitySubmissionIsUniquePerUserAndIndependentSubmissionsRemainAllowed
 	}
 	if _, err := repository.CreateSubmissionWithAnswers(&Submission{UserID: 7, QuestionSetID: 9}, nil); err != nil {
 		t.Fatalf("independent submissions should remain repeatable: %v", err)
+	}
+}
+
+func TestLegacyActivitySubmissionsRemainValidAfterUniquenessEnforcement(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(&Submission{}); err != nil {
+		t.Fatalf("migrate submission model: %v", err)
+	}
+	if err := db.AutoMigrate(&testClassroomActivity{}); err != nil {
+		t.Fatalf("migrate classroom activity: %v", err)
+	}
+	if err := db.Create(&testClassroomActivity{ID: 42}).Error; err != nil {
+		t.Fatalf("create activity: %v", err)
+	}
+	for i := uint(1); i <= 2; i++ {
+		legacy := Submission{UserID: 7, QuestionSetID: 9, ActivityID: uintPointer(42)}
+		if err := db.Create(&legacy).Error; err != nil {
+			t.Fatalf("insert legacy submission %d: %v", i, err)
+		}
+	}
+
+	repository := NewRepository(db)
+	if _, err := repository.CreateSubmissionWithAnswers(
+		&Submission{UserID: 7, QuestionSetID: 9, ActivityID: uintPointer(42)}, nil,
+	); !errors.Is(err, ErrDuplicateActivitySubmission) {
+		t.Fatalf("new submission should be rejected when legacy submissions already exist, got %v", err)
+	}
+	var count int64
+	if err := db.Model(&Submission{}).Where("user_id = ? AND activity_id = ?", 7, 42).Count(&count).Error; err != nil {
+		t.Fatalf("count legacy submissions: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("migration compatibility must preserve both existing records, got %d", count)
+	}
+}
+
+func TestActivitySubmissionMigrationPreservesLegacySubmissionsAndAnswers(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE submission (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, activity_id INTEGER, correct_count INTEGER NOT NULL DEFAULT 0)`).Error; err != nil {
+		t.Fatalf("create legacy submission table: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE answer (id INTEGER PRIMARY KEY, submission_id INTEGER NOT NULL, question_id INTEGER NOT NULL, option_id INTEGER NOT NULL)`).Error; err != nil {
+		t.Fatalf("create legacy answer table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO submission (id, user_id, activity_id) VALUES (1, 7, 42), (2, 7, 42), (3, 8, NULL)`).Error; err != nil {
+		t.Fatalf("insert legacy submissions: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO answer (id, submission_id, question_id, option_id) VALUES (1, 1, 11, 92)`).Error; err != nil {
+		t.Fatalf("insert legacy answer: %v", err)
+	}
+
+	migration, err := os.ReadFile("../../migrations/20261206143100_unique_activity_submissions.sql")
+	if err != nil {
+		t.Fatalf("read submission migration: %v", err)
+	}
+	upSection := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+	var sql strings.Builder
+	for _, line := range strings.Split(upSection, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "--") {
+			continue
+		}
+		sql.WriteString(line)
+		sql.WriteByte('\n')
+	}
+	for _, statement := range strings.Split(sql.String(), ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatalf("apply migration statement %q: %v", statement, err)
+		}
+	}
+
+	var submissionCount, answerCount, independentCount int64
+	if err := db.Table("submission").Count(&submissionCount).Error; err != nil {
+		t.Fatalf("count submissions after migration: %v", err)
+	}
+	if err := db.Table("answer").Count(&answerCount).Error; err != nil {
+		t.Fatalf("count answers after migration: %v", err)
+	}
+	if err := db.Table("submission").Where("activity_id IS NULL").Count(&independentCount).Error; err != nil {
+		t.Fatalf("count independent submissions after migration: %v", err)
+	}
+	if submissionCount != 3 || answerCount != 1 || independentCount != 1 {
+		t.Fatalf("migration must preserve legacy data: submissions=%d answers=%d independent=%d", submissionCount, answerCount, independentCount)
+	}
+	if err := db.Exec(`INSERT INTO submission (id, user_id, activity_id, activity_submission_locked) VALUES (4, 7, 42, TRUE)`).Error; err != nil {
+		t.Fatalf("legacy duplicate records must not prevent new uniqueness enforcement: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO submission (id, user_id, activity_id, activity_submission_locked) VALUES (5, 7, 42, TRUE)`).Error; err == nil {
+		t.Fatal("expected unique index to reject repeated new activity submissions")
 	}
 }
 

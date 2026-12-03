@@ -4,11 +4,15 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"flashquest/internal/answer"
 	"flashquest/internal/classroom"
 	"flashquest/internal/questionoption"
 	"flashquest/internal/questionset"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type stubRepository struct {
@@ -289,6 +293,23 @@ func TestActivitySubmissionRejectsInactiveOrUnauthorizedParticipant(t *testing.T
 	}
 }
 
+func TestClosedActivitySubmissionIsRejected(t *testing.T) {
+	activityID := uint(7)
+	activityService := &stubActivityService{err: classroom.ErrInactiveActivity}
+	repository := &stubRepository{}
+	service := NewService(repository, &stubQuestionOptionService{}, &stubQuestionSetService{}, activityService)
+	_, err := service.CreateSubmissionPayload(CreateSubmissionRequest{
+		ActivityID: &activityID,
+		UserID:     20,
+	})
+	if !errors.Is(err, ErrActivityForbidden) {
+		t.Fatalf("closed activity should reject submissions, got %v", err)
+	}
+	if repository.submission != nil {
+		t.Fatal("closed activity submission must not be persisted")
+	}
+}
+
 func TestSubmissionDetailsAllowOwnerAndClassManagersOnly(t *testing.T) {
 	activityID := uint(7)
 	repository := &stubRepository{submission: &Submission{
@@ -333,5 +354,110 @@ func TestClassroomResultsRequireManagerAccess(t *testing.T) {
 	}
 	if repository.classroomSubmissionCalls != 1 {
 		t.Fatalf("unauthorized result request must not query submissions, got %d calls", repository.classroomSubmissionCalls)
+	}
+}
+
+type testClassroomActivity struct {
+	ID          uint `gorm:"primaryKey"`
+	ClassroomID uint
+	Status      string
+	UpdatedAt   time.Time
+}
+
+func (testClassroomActivity) TableName() string { return "classroom_activity" }
+
+func TestClassroomSubmissionAccessIsIsolatedByMembership(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&User{}, &Submission{}, &classroom.Classroom{}, &classroom.Participant{},
+		&classroom.Collaborator{}, &testClassroomActivity{},
+	); err != nil {
+		t.Fatalf("migrate test models: %v", err)
+	}
+
+	for _, id := range []uint{1, 2, 3, 4, 5, 6, 8} {
+		if err := db.Create(&User{ID: id, Name: "Learner", Email: "learner@example.com"}).Error; err != nil {
+			t.Fatalf("create user %d: %v", id, err)
+		}
+	}
+	classA := classroom.Classroom{ID: 1, Name: "A", CreatorID: 1, Status: classroom.StatusActive}
+	classB := classroom.Classroom{ID: 2, Name: "B", CreatorID: 2, Status: classroom.StatusActive}
+	if err := db.Create(&classA).Error; err != nil {
+		t.Fatalf("create classroom A: %v", err)
+	}
+	if err := db.Create(&classB).Error; err != nil {
+		t.Fatalf("create classroom B: %v", err)
+	}
+	if err := db.Create(&classroom.Collaborator{ClassroomID: 1, UserID: 3, Status: classroom.StatusActive}).Error; err != nil {
+		t.Fatalf("add collaborator to classroom A: %v", err)
+	}
+	if err := db.Create(&classroom.Participant{ClassroomID: 1, UserID: 4, Status: classroom.StatusActive}).Error; err != nil {
+		t.Fatalf("add participant to classroom A: %v", err)
+	}
+	if err := db.Create(&classroom.Collaborator{ClassroomID: 2, UserID: 6, Status: classroom.StatusActive}).Error; err != nil {
+		t.Fatalf("add collaborator to classroom B: %v", err)
+	}
+	if err := db.Create(&testClassroomActivity{ID: 11, ClassroomID: 1}).Error; err != nil {
+		t.Fatalf("create activity A: %v", err)
+	}
+	if err := db.Create(&testClassroomActivity{ID: 22, ClassroomID: 2}).Error; err != nil {
+		t.Fatalf("create activity B: %v", err)
+	}
+
+	for _, record := range []Submission{
+		{ID: 101, UserID: 4, QuestionSetID: 10, ActivityID: uintPointer(11)},
+		{ID: 102, UserID: 8, QuestionSetID: 10, ActivityID: uintPointer(11)},
+		{ID: 201, UserID: 6, QuestionSetID: 20, ActivityID: uintPointer(22)},
+		{ID: 301, UserID: 4, QuestionSetID: 10},
+	} {
+		if err := db.Create(&record).Error; err != nil {
+			t.Fatalf("create submission %d: %v", record.ID, err)
+		}
+	}
+
+	classroomService := classroom.NewService(classroom.NewRepository(db), db)
+	service := NewService(NewRepository(db), nil, nil, classroomService)
+	for _, actor := range []uint{1, 3} {
+		results, total, err := service.GetClassroomSubmissions(actor, "Aluno", 1, nil, 1, 10)
+		if err != nil || total != 2 || len(results) != 2 {
+			t.Fatalf("creator/collaborator %d should see only classroom A results: total=%d results=%#v err=%v", actor, total, results, err)
+		}
+	}
+	if err := classroomService.UpdateActivityStatus(2, "Professor", 2, 11, classroom.StatusInactive); !errors.Is(err, classroom.ErrNotFound) {
+		t.Fatalf("classroom B owner must not close classroom A activity: %v", err)
+	}
+	for _, actor := range []uint{4, 5, 2, 6} {
+		if _, _, err := service.GetClassroomSubmissions(actor, "Aluno", 1, nil, 1, 10); !errors.Is(err, classroom.ErrForbidden) {
+			t.Fatalf("participant/nonmember/other-class manager %d should not see classroom A: %v", actor, err)
+		}
+	}
+	results, total, err := service.GetClassroomSubmissions(2, "Professor", 2, nil, 1, 10)
+	if err != nil || total != 1 || len(results) != 1 || results[0].ID != 201 {
+		t.Fatalf("classroom B results must not include submissions from A: total=%d results=%#v err=%v", total, results, err)
+	}
+
+	if _, err := service.GetSubmissionByID(4, "Aluno", 101, ""); err != nil {
+		t.Fatalf("participant should see own submission: %v", err)
+	}
+	for _, actor := range []uint{4, 2, 6, 5} {
+		if _, err := service.GetSubmissionByID(actor, "Aluno", 102, ""); !errors.Is(err, ErrSubmissionForbidden) {
+			t.Fatalf("participant/nonmember/other-class manager %d should not see submission 102: %v", actor, err)
+		}
+	}
+	for _, actor := range []uint{1, 3} {
+		if _, err := service.GetSubmissionByID(actor, "Aluno", 102, ""); err != nil {
+			t.Fatalf("classroom A manager %d should see linked submission: %v", actor, err)
+		}
+	}
+
+	oldSubmissions, oldTotal, err := service.GetSubmissionsByUserID(4, nil, 1, 10)
+	if err != nil || oldTotal != 2 || len(oldSubmissions) != 2 {
+		t.Fatalf("legacy and activity submissions should remain available to their owner: total=%d data=%#v err=%v", oldTotal, oldSubmissions, err)
+	}
+	if oldSubmissions[0].ActivityID != nil && oldSubmissions[1].ActivityID != nil {
+		t.Fatal("expected the pre-existing independent submission to retain a null activity_id")
 	}
 }
