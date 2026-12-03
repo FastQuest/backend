@@ -40,7 +40,10 @@ func (s *service) CreateSubmissionPayload(req CreateSubmissionRequest) (Response
 		}
 		context, err := s.activityService.GetSubmissionContext(*req.ActivityID, req.UserID)
 		if err != nil {
-			if errors.Is(err, classroom.ErrNotFound) || errors.Is(err, classroom.ErrNotActiveParticipant) {
+			if errors.Is(err, classroom.ErrNotFound) ||
+				errors.Is(err, classroom.ErrNotActiveParticipant) ||
+				errors.Is(err, classroom.ErrInactiveActivity) ||
+				errors.Is(err, classroom.ErrInactiveClassroom) {
 				return Response{}, ErrActivityForbidden
 			}
 			return Response{}, fmt.Errorf("failed to validate activity: %w", err)

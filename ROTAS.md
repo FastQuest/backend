@@ -62,11 +62,15 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | `PUT` | `/classrooms/{id}/status` | Responsável/colaborador/Admin | Ativa ou arquiva uma turma (`active` ou `archived`). |
 | `POST` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Adiciona um usuário como participante da turma. |
 | `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes da turma. |
+| `POST` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Cria convite para participante; expira em sete dias. |
+| `DELETE` | `/classrooms/{id}/invitations/{invitationID}` | Responsável/colaborador/Admin | Revoga convite pendente. |
+| `POST` | `/classroom-invitations/{id}/accept` | Usuário convidado | Aceita convite válido e cria participação ativa. |
 | `POST` | `/classrooms/{id}/collaborators` | Responsável/Admin | Concede a um usuário acesso de gestão à turma. |
 | `GET` | `/classrooms/{id}/collaborators` | Responsável/colaborador/Admin | Lista colaboradores ativos. |
 | `DELETE` | `/classrooms/{id}/collaborators/{userID}` | Responsável/Admin | Revoga o acesso de um colaborador. |
 | `POST` | `/classrooms/{id}/activities` | Responsável/colaborador/Admin | Cria atividade e congela a lista em uma versão imutável. |
 | `GET` | `/classrooms/{id}/activities` | Responsável/colaborador/participante ativo/Admin | Lista atividades com questões e alternativas congeladas, sem expor o gabarito. |
+| `PUT` | `/classrooms/{id}/activities/{activityID}/status` | Responsável/colaborador/Admin | Encerra (`inactive`) ou reabre (`active`) atividade. |
 | `GET` | `/classrooms/{id}/submissions` | Responsável/colaborador/Admin | Consulta os resultados das submissões da turma; aceita filtro opcional `activity_id`. |
 | `GET` | `/answers/performance` | Protegido | Retorna o desempenho do usuário por matéria. |
 | `GET` | `/answers/overall-performance` | Protegido | Retorna o desempenho geral do usuário. |
@@ -77,6 +81,8 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 Para submeter a uma atividade, inclua `activity_id` no corpo de `POST /submissions`. O usuário deve ser participante ativo; a lista e as opções são validadas contra o snapshot associado à atividade. Cada participante pode enviar apenas uma submissão por atividade; uma tentativa duplicada retorna `409 Conflict`. Sem `activity_id`, a submissão continua sendo independente, pode ser repetida e não é contabilizada para nenhuma atividade.
 
 Colaboradores têm as mesmas permissões operacionais do responsável na turma, incluindo gerir participantes/atividades e consultar resultados. Somente o responsável ou um Admin pode conceder ou revogar esse vínculo. Participantes podem consultar apenas as próprias submissões; responsáveis e colaboradores podem consultar detalhes quando a submissão está vinculada à turma autorizada.
+
+Convites são associados a um usuário, expiram após sete dias e só podem ser aceitos pelo usuário destinatário. Convites expirados ou revogados retornam `410 Gone`; cada convite só pode ser aceito uma vez. Encerrar uma atividade impede novas submissões, mas preserva a atividade e seus resultados para consulta histórica.
 
 ### Documentação
 

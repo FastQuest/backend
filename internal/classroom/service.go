@@ -3,6 +3,7 @@ package classroom
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -79,6 +80,46 @@ func (s *service) ListParticipants(actorID uint, role string, classroomID uint) 
 	return responses, nil
 }
 
+func (s *service) CreateInvitation(actorID uint, role string, classroomID, userID uint) (InvitationResponse, error) {
+	if classroomID == 0 || userID == 0 {
+		return InvitationResponse{}, ErrInvalidRequest
+	}
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return InvitationResponse{}, err
+	}
+	now := time.Now().UTC()
+	invitation := Invitation{
+		ClassroomID: classroomID,
+		UserID:      userID,
+		ExpiresAt:   now.Add(7 * 24 * time.Hour),
+	}
+	if err := s.repository.CreateInvitation(&invitation); err != nil {
+		return InvitationResponse{}, err
+	}
+	return invitationResponse(invitation), nil
+}
+
+func (s *service) AcceptInvitation(userID, invitationID uint) (ParticipantResponse, error) {
+	if userID == 0 || invitationID == 0 {
+		return ParticipantResponse{}, ErrInvalidRequest
+	}
+	participant, err := s.repository.AcceptInvitation(invitationID, userID, time.Now().UTC())
+	if err != nil {
+		return ParticipantResponse{}, err
+	}
+	return participantResponse(*participant), nil
+}
+
+func (s *service) RevokeInvitation(actorID uint, role string, classroomID, invitationID uint) error {
+	if classroomID == 0 || invitationID == 0 {
+		return ErrInvalidRequest
+	}
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return err
+	}
+	return s.repository.RevokeInvitation(classroomID, invitationID, time.Now().UTC())
+}
+
 func (s *service) AddCollaborator(actorID uint, role string, classroomID, userID uint) (CollaboratorResponse, error) {
 	if userID == 0 || classroomID == 0 {
 		return CollaboratorResponse{}, ErrInvalidRequest
@@ -143,6 +184,19 @@ func (s *service) CreateActivity(actorID uint, role string, classroomID, questio
 		return ActivityResponse{}, err
 	}
 	return activityResponse(*activity), nil
+}
+
+func (s *service) UpdateActivityStatus(actorID uint, role string, classroomID, activityID uint, status string) error {
+	if classroomID == 0 || activityID == 0 {
+		return ErrInvalidRequest
+	}
+	if status != StatusActive && status != StatusInactive {
+		return ErrInvalidStatus
+	}
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return err
+	}
+	return s.repository.UpdateActivityStatus(classroomID, activityID, status)
 }
 
 func (s *service) ListActivities(userID uint, role string, classroomID uint) ([]ActivityDetailResponse, error) {
@@ -214,6 +268,13 @@ func participantResponse(item Participant) ParticipantResponse {
 
 func collaboratorResponse(item Collaborator) CollaboratorResponse {
 	return CollaboratorResponse{UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt}
+}
+
+func invitationResponse(item Invitation) InvitationResponse {
+	return InvitationResponse{
+		ID: item.ID, ClassroomID: item.ClassroomID, UserID: item.UserID,
+		ExpiresAt: item.ExpiresAt, CreatedAt: item.CreatedAt,
+	}
 }
 
 func activityResponse(item Activity) ActivityResponse {

@@ -3,8 +3,10 @@ package classroom
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -50,6 +52,26 @@ type testUser struct {
 
 func (testUser) TableName() string { return "users" }
 
+type testLegacySubmission struct {
+	ID            uint `gorm:"primaryKey"`
+	UserID        uint
+	QuestionSetID uint
+	CorrectCount  int
+	AnswersCount  int
+}
+
+func (testLegacySubmission) TableName() string { return "submission" }
+
+type testLegacyAnswer struct {
+	ID               uint `gorm:"primaryKey"`
+	SubmissionID     uint
+	QuestionID       uint
+	QuestionOptionID uint
+	IsCorrect        bool
+}
+
+func (testLegacyAnswer) TableName() string { return "answer" }
+
 func openClassroomTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -57,13 +79,128 @@ func openClassroomTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("open sqlite database: %v", err)
 	}
 	if err := db.AutoMigrate(
-		&testUser{}, &Classroom{}, &Participant{}, &Collaborator{}, &QuestionSetVersion{},
+		&testUser{}, &Classroom{}, &Participant{}, &Invitation{}, &Collaborator{}, &QuestionSetVersion{},
 		&VersionQuestion{}, &VersionOption{}, &Activity{}, &testQuestionSet{},
 		&testQuestionSetQuestion{}, &testQuestion{}, &testQuestionOption{},
+		&testLegacySubmission{}, &testLegacyAnswer{},
 	); err != nil {
 		t.Fatalf("migrate test models: %v", err)
 	}
 	return db
+}
+
+func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(&testUser{}, &Classroom{}); err != nil {
+		t.Fatalf("migrate legacy classroom prerequisites: %v", err)
+	}
+	for _, path := range []string{
+		"../../migrations/20261206143000_classroom_collaborators.sql",
+		"../../migrations/20261206143200_classroom_invitations.sql",
+	} {
+		migration, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", path, err)
+		}
+		upSection := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+		var sql strings.Builder
+		for _, line := range strings.Split(upSection, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "--") {
+				continue
+			}
+			sql.WriteString(line)
+			sql.WriteByte('\n')
+		}
+		for _, statement := range strings.Split(sql.String(), ";") {
+			statement = strings.TrimSpace(statement)
+			if statement == "" {
+				continue
+			}
+			if err := db.Exec(statement).Error; err != nil {
+				t.Fatalf("apply migration %s statement %q: %v", path, statement, err)
+			}
+		}
+	}
+	for _, table := range []string{"classroom_collaborator", "classroom_invitation"} {
+		if !db.Migrator().HasTable(table) {
+			t.Fatalf("expected migration to create %s", table)
+		}
+	}
+	user := testUser{}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	classroom := Classroom{Name: "Migration test", CreatorID: user.ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	invitation := Invitation{ID: 9, ClassroomID: classroom.ID, UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := NewRepository(db).CreateInvitation(&invitation); err != nil {
+		t.Fatalf("persist invitation using migrated schema: %v", err)
+	}
+	var count int64
+	if err := db.Model(&Invitation{}).Where("id = ?", invitation.ID).Count(&count).Error; err != nil {
+		t.Fatalf("check migrated invitation: %v", err)
+	}
+	if count != 1 {
+		t.Fatal("expected invitation to persist using migrated schema")
+	}
+}
+
+func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
+	db := openClassroomTestDB(t)
+	users := make([]testUser, 3)
+	for i := range users {
+		if err := db.Create(&users[i]).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Biology", CreatorID: users[0].ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+
+	repository := NewRepository(db)
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	expired := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(-time.Second)}
+	if err := repository.CreateInvitation(&expired); err != nil {
+		t.Fatalf("create expired invitation: %v", err)
+	}
+	if _, err := repository.AcceptInvitation(expired.ID, users[1].ID, now); !errors.Is(err, ErrInvitationExpired) {
+		t.Fatalf("expected expired invitation rejection, got %v", err)
+	}
+
+	revoked := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(time.Hour)}
+	if err := repository.CreateInvitation(&revoked); err != nil {
+		t.Fatalf("create invitation to revoke: %v", err)
+	}
+	if err := repository.RevokeInvitation(classroom.ID, revoked.ID, now); err != nil {
+		t.Fatalf("revoke invitation: %v", err)
+	}
+	if _, err := repository.AcceptInvitation(revoked.ID, users[1].ID, now); !errors.Is(err, ErrInvitationRevoked) {
+		t.Fatalf("expected revoked invitation rejection, got %v", err)
+	}
+
+	valid := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(time.Hour)}
+	if err := repository.CreateInvitation(&valid); err != nil {
+		t.Fatalf("create valid invitation: %v", err)
+	}
+	if _, err := repository.AcceptInvitation(valid.ID, users[2].ID, now); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected invitation for another user to be rejected, got %v", err)
+	}
+	participant, err := repository.AcceptInvitation(valid.ID, users[1].ID, now)
+	if err != nil {
+		t.Fatalf("accept valid invitation: %v", err)
+	}
+	if participant.UserID != users[1].ID || participant.ClassroomID != classroom.ID || participant.Status != StatusActive {
+		t.Fatalf("unexpected participant from invitation: %+v", participant)
+	}
+	if _, err := repository.AcceptInvitation(valid.ID, users[1].ID, now); !errors.Is(err, ErrInvitationAccepted) {
+		t.Fatalf("expected accepted invitation to be single-use, got %v", err)
+	}
 }
 
 func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.T) {
@@ -135,10 +272,28 @@ func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
 	if err := db.Create(&testQuestionSetQuestion{QuestionSetID: questionSet.ID, QuestionID: question.ID, Position: 1}).Error; err != nil {
 		t.Fatalf("add question to set: %v", err)
 	}
+	legacySubmission := testLegacySubmission{UserID: user.ID, QuestionSetID: questionSet.ID, CorrectCount: 1, AnswersCount: 1}
+	if err := db.Create(&legacySubmission).Error; err != nil {
+		t.Fatalf("create legacy submission: %v", err)
+	}
+	legacyAnswer := testLegacyAnswer{
+		SubmissionID: legacySubmission.ID, QuestionID: question.ID,
+		QuestionOptionID: option.ID, IsCorrect: true,
+	}
+	if err := db.Create(&legacyAnswer).Error; err != nil {
+		t.Fatalf("create legacy answer: %v", err)
+	}
 
 	activity, err := repo.CreateActivity(classroom.ID, questionSet.ID, user.ID, "Quiz", false)
 	if err != nil {
 		t.Fatalf("create activity: %v", err)
+	}
+	var answerCount int64
+	if err := db.Model(&testLegacyAnswer{}).Where("submission_id = ?", legacySubmission.ID).Count(&answerCount).Error; err != nil {
+		t.Fatalf("count legacy answers after creating activity: %v", err)
+	}
+	if answerCount != 1 {
+		t.Fatalf("activity snapshot must not duplicate existing answers, got %d", answerCount)
 	}
 	if err := db.Model(&testQuestion{}).Where("id = ?", question.ID).Update("statement", "Changed question").Error; err != nil {
 		t.Fatalf("change source question: %v", err)
@@ -179,15 +334,26 @@ func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
 	if len(activities) != 1 || len(activities[0].Questions) != 1 || activities[0].Questions[0].Statement != "Original question" {
 		t.Fatalf("expected listed activity to use the frozen question, got %#v", activities)
 	}
+	if _, err := repo.GetSubmissionContext(activity.ID, user.ID+100); !errors.Is(err, ErrNotActiveParticipant) {
+		t.Fatalf("expected nonparticipant to be rejected, got %v", err)
+	}
+	classroomService := NewService(repo, db)
+	if err := classroomService.UpdateActivityStatus(user.ID, "Professor", classroom.ID, activity.ID, StatusInactive); err != nil {
+		t.Fatalf("close activity: %v", err)
+	}
+	if _, err := repo.GetSubmissionContext(activity.ID, user.ID); !errors.Is(err, ErrInactiveActivity) {
+		t.Fatalf("expected closed activity to reject submissions, got %v", err)
+	}
+	activities, err = classroomService.ListActivities(user.ID, "Aluno", classroom.ID)
+	if err != nil || len(activities) != 1 || activities[0].Status != StatusInactive {
+		t.Fatalf("closed activity should remain visible in history: activities=%#v err=%v", activities, err)
+	}
 	payload, err := json.Marshal(activities)
 	if err != nil {
 		t.Fatalf("marshal activity response: %v", err)
 	}
 	if strings.Contains(string(payload), "is_correct") {
 		t.Fatalf("activity response must not expose the answer key: %s", payload)
-	}
-	if _, err := repo.GetSubmissionContext(activity.ID, user.ID+100); !errors.Is(err, ErrNotActiveParticipant) {
-		t.Fatalf("expected nonparticipant to be rejected, got %v", err)
 	}
 }
 

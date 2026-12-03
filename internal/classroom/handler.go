@@ -171,6 +171,96 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusOK)
 }
 
+// CreateInvitation sends a time-limited invitation to a user.
+// @Summary Invite a user to a classroom
+// @Tags Classrooms
+// @Accept json
+// @Produce json
+// @Param id path int true "Classroom ID"
+// @Param invitation body CreateInvitationRequest true "Invited user"
+// @Success 201 {object} InvitationResponse
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can invite users"
+// @Security BearerAuth
+// @Router /classrooms/{id}/invitations [post]
+func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
+	var request CreateInvitationRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON body")
+		return
+	}
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	response, err := h.service.CreateInvitation(userID, role, classroomID, request.UserID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusCreated)
+}
+
+// AcceptInvitation accepts an invitation belonging to the authenticated user.
+// @Summary Accept a classroom invitation
+// @Tags Classrooms
+// @Produce json
+// @Param id path int true "Invitation ID"
+// @Success 200 {object} ParticipantResponse
+// @Failure 403 {object} apiresp.ErrorResponse "Invitation belongs to another user"
+// @Failure 410 {object} apiresp.ErrorResponse "Invitation is expired or revoked"
+// @Security BearerAuth
+// @Router /classroom-invitations/{id}/accept [post]
+func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	userID, _, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	invitationID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	response, err := h.service.AcceptInvitation(userID, invitationID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusOK)
+}
+
+// RevokeInvitation revokes a pending classroom invitation.
+// @Summary Revoke a classroom invitation
+// @Tags Classrooms
+// @Param id path int true "Classroom ID"
+// @Param invitationID path int true "Invitation ID"
+// @Success 204 "Invitation revoked"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can revoke invitations"
+// @Failure 404 {object} apiresp.ErrorResponse "Pending invitation not found"
+// @Security BearerAuth
+// @Router /classrooms/{id}/invitations/{invitationID} [delete]
+func (h *Handler) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	invitationID, ok := pathID(w, r, "invitationID")
+	if !ok {
+		return
+	}
+	if err := h.service.RevokeInvitation(userID, role, classroomID, invitationID); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // AddCollaborator grants a user classroom management access.
 // @Summary Add a classroom collaborator
 // @Tags Classrooms
@@ -298,6 +388,43 @@ func (h *Handler) CreateActivity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusCreated)
 }
 
+// UpdateActivityStatus closes or reopens an activity.
+// @Summary Update classroom activity status
+// @Tags Classrooms
+// @Accept json
+// @Param id path int true "Classroom ID"
+// @Param activityID path int true "Activity ID"
+// @Param status body UpdateActivityStatusRequest true "Activity status (active or inactive)"
+// @Success 204 "Activity status updated"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can update activity status"
+// @Failure 404 {object} apiresp.ErrorResponse "Activity not found in classroom"
+// @Security BearerAuth
+// @Router /classrooms/{id}/activities/{activityID}/status [put]
+func (h *Handler) UpdateActivityStatus(w http.ResponseWriter, r *http.Request) {
+	var request UpdateActivityStatusRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON body")
+		return
+	}
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	activityID, ok := pathID(w, r, "activityID")
+	if !ok {
+		return
+	}
+	if err := h.service.UpdateActivityStatus(userID, role, classroomID, activityID, request.Status); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ListActivities lists classroom activities with their snapshotted questions and options.
 // @Summary List classroom activities
 // @Tags Classrooms
@@ -357,8 +484,12 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, ErrQuestionSetForbidden):
 		apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
-	case errors.Is(err, ErrDuplicateParticipant):
+	case errors.Is(err, ErrInvitationExpired), errors.Is(err, ErrInvitationRevoked):
+		apiresp.WriteError(w, http.StatusGone, "GONE", err.Error())
+	case errors.Is(err, ErrInvitationAccepted), errors.Is(err, ErrDuplicateParticipant):
 		apiresp.WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
+	case errors.Is(err, ErrInvitationNotFound):
+		apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, ErrDuplicateCollaborator):
 		apiresp.WriteError(w, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, ErrInactiveClassroom), errors.Is(err, ErrInactiveActivity), errors.Is(err, ErrNotActiveParticipant):

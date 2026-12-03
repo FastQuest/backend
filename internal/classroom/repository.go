@@ -3,6 +3,7 @@ package classroom
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -67,6 +68,98 @@ func (r *gormRepository) ListParticipants(classroomID uint) ([]Participant, erro
 	var participants []Participant
 	err := r.db.Where("classroom_id = ?", classroomID).Order("created_at ASC").Find(&participants).Error
 	return participants, err
+}
+
+func (r *gormRepository) CreateInvitation(invitation *Invitation) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var classroom Classroom
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&classroom, invitation.ClassroomID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if classroom.Status != StatusActive {
+			return ErrInactiveClassroom
+		}
+		return tx.Create(invitation).Error
+	})
+}
+
+func (r *gormRepository) AcceptInvitation(invitationID, userID uint, now time.Time) (*Participant, error) {
+	var participant Participant
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var invitation Invitation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&invitation, invitationID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		if invitation.UserID != userID {
+			return ErrForbidden
+		}
+		if invitation.RevokedAt != nil {
+			return ErrInvitationRevoked
+		}
+		if invitation.AcceptedAt != nil {
+			return ErrInvitationAccepted
+		}
+		if !invitation.ExpiresAt.After(now) {
+			return ErrInvitationExpired
+		}
+		var classroom Classroom
+		if err := tx.First(&classroom, invitation.ClassroomID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if classroom.Status != StatusActive {
+			return ErrInactiveClassroom
+		}
+		err := tx.Where("classroom_id = ? AND user_id = ?", invitation.ClassroomID, userID).
+			First(&participant).Error
+		if err == nil {
+			if participant.Status == StatusActive {
+				return ErrDuplicateParticipant
+			}
+			participant.Status = StatusActive
+			if err := tx.Save(&participant).Error; err != nil {
+				return err
+			}
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			participant = Participant{ClassroomID: invitation.ClassroomID, UserID: userID, Status: StatusActive}
+			if err := tx.Create(&participant).Error; err != nil {
+				if isUniqueViolation(err) {
+					return ErrDuplicateParticipant
+				}
+				return err
+			}
+		} else {
+			return err
+		}
+		invitation.AcceptedAt = &now
+		return tx.Save(&invitation).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &participant, nil
+}
+
+func (r *gormRepository) RevokeInvitation(classroomID, invitationID uint, now time.Time) error {
+	result := r.db.Model(&Invitation{}).
+		Where("classroom_id = ? AND id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+			classroomID, invitationID, now).
+		Update("revoked_at", now)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) AddCollaborator(classroomID, userID uint) (*Collaborator, error) {
@@ -250,15 +343,34 @@ func (r *gormRepository) CreateActivity(classroomID, questionSetID, createdBy ui
 func (r *gormRepository) GetSubmissionContext(activityID, userID uint) (*SubmissionContext, error) {
 	var activity Activity
 	err := r.db.Joins("JOIN classroom ON classroom.id = classroom_activity.classroom_id").
-		Joins("JOIN classroom_participant cp ON cp.classroom_id = classroom.id AND cp.user_id = ? AND cp.status = ?", userID, StatusActive).
-		Preload("Version.Questions.Options").
 		Where("classroom_activity.id = ?", activityID).
-		Where("classroom_activity.status = ? AND classroom.status = ?", StatusActive, StatusActive).
 		First(&activity).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotActiveParticipant
+		return nil, ErrNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if activity.Status != StatusActive {
+		return nil, ErrInactiveActivity
+	}
+	var classroom Classroom
+	if err := r.db.Select("status").First(&classroom, activity.ClassroomID).Error; err != nil {
+		return nil, err
+	}
+	if classroom.Status != StatusActive {
+		return nil, ErrInactiveClassroom
+	}
+	var participantCount int64
+	if err := r.db.Model(&Participant{}).
+		Where("classroom_id = ? AND user_id = ? AND status = ?", activity.ClassroomID, userID, StatusActive).
+		Count(&participantCount).Error; err != nil {
+		return nil, err
+	}
+	if participantCount == 0 {
+		return nil, ErrNotActiveParticipant
+	}
+	if err := r.db.Preload("Version.Questions.Options").First(&activity, activityID).Error; err != nil {
 		return nil, err
 	}
 
@@ -286,6 +398,19 @@ func (r *gormRepository) GetActivityClassroomID(activityID uint) (uint, error) {
 		return 0, err
 	}
 	return activity.ClassroomID, nil
+}
+
+func (r *gormRepository) UpdateActivityStatus(classroomID, activityID uint, status string) error {
+	result := r.db.Model(&Activity{}).
+		Where("classroom_id = ? AND id = ?", classroomID, activityID).
+		Update("status", status)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *gormRepository) ListActivitiesForUser(classroomID, userID uint, allowAdmin bool) ([]Activity, error) {

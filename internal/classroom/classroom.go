@@ -1,6 +1,9 @@
 package classroom
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var (
 	ErrNotFound              = errors.New("classroom or activity not found")
@@ -8,6 +11,10 @@ var (
 	ErrInvalidRequest        = errors.New("invalid request")
 	ErrDuplicateParticipant  = errors.New("user is already a participant")
 	ErrDuplicateCollaborator = errors.New("user is already a collaborator")
+	ErrInvitationNotFound    = errors.New("invitation not found")
+	ErrInvitationExpired     = errors.New("invitation has expired")
+	ErrInvitationRevoked     = errors.New("invitation has been revoked")
+	ErrInvitationAccepted    = errors.New("invitation has already been accepted")
 	ErrQuestionSetEmpty      = errors.New("question set has no questions")
 	ErrInvalidQuestionSet    = errors.New("question set not found or has no valid questions")
 	ErrQuestionSetForbidden  = errors.New("question set is private")
@@ -23,6 +30,9 @@ type Repository interface {
 	UpdateClassroomStatus(classroomID uint, status string) error
 	AddParticipant(classroomID, userID uint) (*Participant, error)
 	ListParticipants(classroomID uint) ([]Participant, error)
+	CreateInvitation(invitation *Invitation) error
+	AcceptInvitation(invitationID, userID uint, now time.Time) (*Participant, error)
+	RevokeInvitation(classroomID, invitationID uint, now time.Time) error
 	AddCollaborator(classroomID, userID uint) (*Collaborator, error)
 	ListCollaborators(classroomID uint) ([]Collaborator, error)
 	RemoveCollaborator(classroomID, userID uint) error
@@ -31,6 +41,7 @@ type Repository interface {
 	ListActivitiesForUser(classroomID, userID uint, allowAdmin bool) ([]Activity, error)
 	GetSubmissionContext(activityID, userID uint) (*SubmissionContext, error)
 	GetActivityClassroomID(activityID uint) (uint, error)
+	UpdateActivityStatus(classroomID, activityID uint, status string) error
 }
 
 type Service interface {
@@ -39,12 +50,16 @@ type Service interface {
 	UpdateClassroomStatus(actorID uint, role string, classroomID uint, status string) error
 	AddParticipant(actorID uint, role string, classroomID, userID uint) (ParticipantResponse, error)
 	ListParticipants(actorID uint, role string, classroomID uint) ([]ParticipantResponse, error)
+	CreateInvitation(actorID uint, role string, classroomID, userID uint) (InvitationResponse, error)
+	AcceptInvitation(userID, invitationID uint) (ParticipantResponse, error)
+	RevokeInvitation(actorID uint, role string, classroomID, invitationID uint) error
 	AddCollaborator(actorID uint, role string, classroomID, userID uint) (CollaboratorResponse, error)
 	ListCollaborators(actorID uint, role string, classroomID uint) ([]CollaboratorResponse, error)
 	RemoveCollaborator(actorID uint, role string, classroomID, userID uint) error
 	CanManageClassroom(actorID uint, role string, classroomID uint) error
 	CanManageActivity(actorID uint, role string, activityID uint) error
 	CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string) (ActivityResponse, error)
+	UpdateActivityStatus(actorID uint, role string, classroomID, activityID uint, status string) error
 	ListActivities(userID uint, role string, classroomID uint) ([]ActivityDetailResponse, error)
 	GetSubmissionContext(activityID, userID uint) (*SubmissionContext, error)
 }
