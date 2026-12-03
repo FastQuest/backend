@@ -41,7 +41,7 @@ func (r *gormRepository) UpdateClassroomStatus(classroomID uint, status string) 
 }
 
 func (r *gormRepository) AddParticipant(classroomID, userID uint) (*Participant, error) {
-	participant := Participant{ClassroomID: classroomID, UserID: userID, Status: StatusActive}
+	var participant Participant
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var classroom Classroom
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&classroom, classroomID).Error; err != nil {
@@ -53,6 +53,18 @@ func (r *gormRepository) AddParticipant(classroomID, userID uint) (*Participant,
 		if classroom.Status != StatusActive {
 			return ErrInactiveClassroom
 		}
+		err := tx.Where("classroom_id = ? AND user_id = ?", classroomID, userID).First(&participant).Error
+		if err == nil {
+			if participant.Status == StatusActive {
+				return ErrDuplicateParticipant
+			}
+			participant.Status = StatusActive
+			return tx.Save(&participant).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		participant = Participant{ClassroomID: classroomID, UserID: userID, Status: StatusActive}
 		return tx.Create(&participant).Error
 	})
 	if err != nil {
@@ -64,16 +76,29 @@ func (r *gormRepository) AddParticipant(classroomID, userID uint) (*Participant,
 	return &participant, nil
 }
 
+func (r *gormRepository) RemoveParticipant(classroomID, userID uint) error {
+	result := r.db.Model(&Participant{}).
+		Where("classroom_id = ? AND user_id = ? AND status = ?", classroomID, userID, StatusActive).
+		Update("status", StatusInactive)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *gormRepository) ListParticipants(classroomID uint) ([]Participant, error) {
 	var participants []Participant
 	err := r.db.Where("classroom_id = ?", classroomID).Order("created_at ASC").Find(&participants).Error
 	return participants, err
 }
 
-func (r *gormRepository) ListParticipantsWithNames(classroomID uint) ([]ParticipantWithName, error) {
-	var participants []ParticipantWithName
+func (r *gormRepository) ListParticipantsWithDetails(classroomID uint) ([]ParticipantWithDetails, error) {
+	var participants []ParticipantWithDetails
 	err := r.db.Table("classroom_participant").
-		Select("classroom_participant.user_id, classroom_participant.status, classroom_participant.created_at, users.name").
+		Select("classroom_participant.user_id, classroom_participant.status, classroom_participant.created_at, users.name, users.email").
 		Joins("JOIN users ON users.id = classroom_participant.user_id").
 		Where("classroom_participant.classroom_id = ?", classroomID).
 		Order("classroom_participant.created_at ASC").

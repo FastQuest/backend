@@ -29,8 +29,9 @@ type Repository interface {
 	ListClassroomsForUser(userID uint) ([]Classroom, error)
 	UpdateClassroomStatus(classroomID uint, status string) error
 	AddParticipant(classroomID, userID uint) (*Participant, error)
+	RemoveParticipant(classroomID, userID uint) error
 	ListParticipants(classroomID uint) ([]Participant, error)
-	ListParticipantsWithNames(classroomID uint) ([]ParticipantWithName, error)
+	ListParticipantsWithDetails(classroomID uint) ([]ParticipantWithDetails, error)
 	CreateInvitation(invitation *Invitation) error
 	AcceptInvitation(invitationID, userID uint, now time.Time) (*Participant, error)
 	RevokeInvitation(classroomID, invitationID uint, now time.Time) error
@@ -50,7 +51,8 @@ type Service interface {
 	ListClassrooms(userID uint) ([]ClassroomResponse, error)
 	UpdateClassroomStatus(actorID uint, role string, classroomID uint, status string) error
 	AddParticipant(actorID uint, role string, classroomID, userID uint) (ParticipantResponse, error)
-	ListParticipants(actorID uint, role string, classroomID uint, includeName bool) ([]ParticipantResponse, error)
+	RemoveParticipant(actorID uint, role string, classroomID, userID uint) error
+	ListParticipants(actorID uint, role string, classroomID uint, includeName, includeEmail bool) ([]ParticipantResponse, error)
 	CreateInvitation(actorID uint, role string, classroomID, userID uint) (InvitationResponse, error)
 	AcceptInvitation(userID, invitationID uint) (ParticipantResponse, error)
 	RevokeInvitation(actorID uint, role string, classroomID, invitationID uint) error

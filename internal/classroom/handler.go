@@ -19,6 +19,7 @@ func NewHandler(service Service) *Handler { return &Handler{service: service} }
 
 // CreateClassroom creates a classroom for the authenticated user.
 // @Summary Create a classroom
+// @Description Creates a private, active classroom with the authenticated user as its owner.
 // @Tags Classrooms
 // @Accept json
 // @Produce json
@@ -142,12 +143,43 @@ func (h *Handler) AddParticipant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusCreated)
 }
 
+// RemoveParticipant revokes a user's access to the classroom without deleting its history.
+// @Summary Remove a classroom participant
+// @Tags Classrooms
+// @Param id path int true "Classroom ID"
+// @Param userID path int true "Participant user ID"
+// @Success 204 "Participant removed"
+// @Failure 400 {object} apiresp.ErrorResponse "Invalid classroom or participant ID"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can remove participants"
+// @Failure 404 {object} apiresp.ErrorResponse "Active participant not found"
+// @Security BearerAuth
+// @Router /classrooms/{id}/participants/{userID} [delete]
+func (h *Handler) RemoveParticipant(w http.ResponseWriter, r *http.Request) {
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	participantID, ok := pathID(w, r, "userID")
+	if !ok {
+		return
+	}
+	if err := h.service.RemoveParticipant(userID, role, classroomID, participantID); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ListParticipants lists participants in a classroom.
 // @Summary List classroom participants
 // @Tags Classrooms
 // @Produce json
 // @Param id path int true "Classroom ID"
-// @Param include query string false "Optional fields to include (name)"
+// @Param include query string false "Optional fields to include (name,email)"
 // @Success 200 {array} ParticipantResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid classroom ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
@@ -166,13 +198,16 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeName := false
+	includeEmail := false
 	for _, include := range strings.Split(r.URL.Query().Get("include"), ",") {
-		if strings.TrimSpace(include) == "name" {
+		switch strings.TrimSpace(include) {
+		case "name":
 			includeName = true
-			break
+		case "email":
+			includeEmail = true
 		}
 	}
-	response, err := h.service.ListParticipants(userID, role, classroomID, includeName)
+	response, err := h.service.ListParticipants(userID, role, classroomID, includeName, includeEmail)
 	if err != nil {
 		writeDomainError(w, err)
 		return

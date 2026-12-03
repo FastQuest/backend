@@ -9,6 +9,7 @@ func RegisterRoutes(router *mux.Router, service Service) {
 	router.HandleFunc("/classrooms/{id}/status", handler.UpdateClassroomStatus).Methods("PUT")
 	router.HandleFunc("/classrooms/{id}/participants", handler.AddParticipant).Methods("POST")
 	router.HandleFunc("/classrooms/{id}/participants", handler.ListParticipants).Methods("GET")
+	router.HandleFunc("/classrooms/{id}/participants/{userID}", handler.RemoveParticipant).Methods("DELETE")
 	router.HandleFunc("/classrooms/{id}/invitations", handler.CreateInvitation).Methods("POST")
 	router.HandleFunc("/classrooms/{id}/invitations/{invitationID}", handler.RevokeInvitation).Methods("DELETE")
 	router.HandleFunc("/classroom-invitations/{id}/accept", handler.AcceptInvitation).Methods("POST")

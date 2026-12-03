@@ -12,6 +12,7 @@ type Classroom struct {
 	ID        uint   `gorm:"primaryKey"`
 	Name      string `gorm:"not null"`
 	CreatorID uint   `gorm:"not null"`
+	IsPrivate bool   `gorm:"not null;default:true"`
 	Status    string `gorm:"not null"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -30,11 +31,12 @@ type Participant struct {
 
 func (Participant) TableName() string { return "classroom_participant" }
 
-type ParticipantWithName struct {
+type ParticipantWithDetails struct {
 	UserID    uint
 	Status    string
 	CreatedAt time.Time
 	Name      string
+	Email     string
 }
 
 type Invitation struct {

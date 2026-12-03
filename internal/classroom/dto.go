@@ -35,6 +35,7 @@ type ClassroomResponse struct {
 	ID        uint      `json:"id"`
 	Name      string    `json:"name"`
 	CreatorID uint      `json:"creator_id"`
+	IsPrivate bool      `json:"is_private"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -44,6 +45,7 @@ type ParticipantResponse struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	Name      string    `json:"name,omitempty"`
+	Email     string    `json:"email,omitempty"`
 }
 
 type InvitationResponse struct {

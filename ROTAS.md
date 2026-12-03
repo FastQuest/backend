@@ -57,11 +57,12 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | Método | Endpoint | Acesso | Descrição |
 | --- | --- | --- | --- |
 | `GET` | `/users/me` | Protegido | Retorna o usuário autenticado. |
-| `POST` | `/classrooms` | Protegido | Cria uma turma; o criador passa a ser o responsável. |
+| `POST` | `/classrooms` | Protegido | Cria uma turma privada e ativa; o criador passa a ser o responsável. |
 | `GET` | `/classrooms` | Protegido | Lista turmas do usuário autenticado (criadas, com participação ativa ou como colaborador). |
 | `PUT` | `/classrooms/{id}/status` | Responsável/colaborador/Admin | Ativa ou arquiva uma turma (`active` ou `archived`). |
 | `POST` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Adiciona um usuário como participante da turma. |
-| `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes; `?include=name` inclui o nome sem retornar e-mail. |
+| `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes e status; `?include=name,email` inclui nome e e-mail. |
+| `DELETE` | `/classrooms/{id}/participants/{userID}` | Responsável/colaborador/Admin | Remove logicamente o participante, revogando acesso sem apagar seu histórico. |
 | `POST` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Cria convite para participante; expira em sete dias. |
 | `DELETE` | `/classrooms/{id}/invitations/{invitationID}` | Responsável/colaborador/Admin | Revoga convite pendente. |
 | `POST` | `/classroom-invitations/{id}/accept` | Usuário convidado | Aceita convite válido e cria participação ativa. |
@@ -80,7 +81,9 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 
 Para submeter a uma atividade, inclua `activity_id` no corpo de `POST /submissions`. O usuário deve ser participante ativo; a lista e as opções são validadas contra o snapshot associado à atividade. Cada participante pode enviar apenas uma submissão por atividade; uma tentativa duplicada retorna `409 Conflict`. Sem `activity_id`, a submissão continua sendo independente, pode ser repetida e não é contabilizada para nenhuma atividade.
 
-Colaboradores têm as mesmas permissões operacionais do responsável na turma, incluindo gerir participantes/atividades e consultar resultados. Somente o responsável ou um Admin pode conceder ou revogar esse vínculo. Participantes podem consultar apenas as próprias submissões; responsáveis e colaboradores podem consultar detalhes quando a submissão está vinculada à turma autorizada.
+Turmas são privadas por padrão; somente o responsável, colaboradores ativos, participantes ativos e Admins têm acesso conforme suas permissões. Colaboradores têm as mesmas permissões operacionais do responsável na turma, incluindo gerir participantes/atividades e consultar resultados, mas não podem excluir a turma. Somente o responsável ou um Admin pode conceder ou revogar esse vínculo. Participantes podem consultar apenas as próprias submissões; responsáveis e colaboradores podem consultar detalhes quando a submissão está vinculada à turma autorizada.
+
+A remoção de participante altera o vínculo para `inactive`, sem excluir o participante nem suas submissões/respostas históricas. O vínculo inativo perde acesso à turma e às atividades, e só pode voltar a acessar após ser adicionado novamente. Não há transferência de responsabilidade no MVP.
 
 Convites são associados a um usuário, expiram após sete dias e só podem ser aceitos pelo usuário destinatário. Convites expirados ou revogados retornam `410 Gone`; cada convite só pode ser aceito uma vez. Encerrar uma atividade impede novas submissões, mas preserva a atividade e seus resultados para consulta histórica.
 

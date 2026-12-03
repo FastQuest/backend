@@ -13,28 +13,37 @@ import (
 
 type participantListServiceStub struct {
 	Service
-	includeName bool
+	includeName  bool
+	includeEmail bool
 }
 
-func (s *participantListServiceStub) ListParticipants(_ uint, _ string, _ uint, includeName bool) ([]ParticipantResponse, error) {
+func (s *participantListServiceStub) ListParticipants(_ uint, _ string, _ uint, includeName, includeEmail bool) ([]ParticipantResponse, error) {
 	s.includeName = includeName
+	s.includeEmail = includeEmail
 	response := ParticipantResponse{UserID: 8, Status: StatusActive}
 	if includeName {
 		response.Name = "Ana"
+	}
+	if includeEmail {
+		response.Email = "ana@example.com"
 	}
 	return []ParticipantResponse{response}, nil
 }
 
 func TestListParticipantsIncludeNameQueryOption(t *testing.T) {
 	for _, testCase := range []struct {
-		name        string
-		query       string
-		wantInclude bool
-		wantName    string
+		name           string
+		query          string
+		includeName    bool
+		includeEmail   bool
+		wantName       string
+		wantEmailValue string
 	}{
-		{name: "default omits name", wantName: ""},
-		{name: "include name", query: "?include=name", wantInclude: true, wantName: "Ana"},
-		{name: "comma separated include", query: "?include=user,name", wantInclude: true, wantName: "Ana"},
+		{name: "default omits details", wantName: "", wantEmailValue: ""},
+		{name: "include name", query: "?include=name", includeName: true, wantName: "Ana"},
+		{name: "include email", query: "?include=email", includeEmail: true, wantEmailValue: "ana@example.com"},
+		{name: "include name and email", query: "?include=name,email", includeName: true, includeEmail: true, wantName: "Ana", wantEmailValue: "ana@example.com"},
+		{name: "comma separated include", query: "?include=user,name,email", includeName: true, includeEmail: true, wantName: "Ana", wantEmailValue: "ana@example.com"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			service := &participantListServiceStub{}
@@ -49,15 +58,15 @@ func TestListParticipantsIncludeNameQueryOption(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
 			}
-			if service.includeName != testCase.wantInclude {
-				t.Fatalf("expected includeName=%t, got %t", testCase.wantInclude, service.includeName)
+			if service.includeName != testCase.includeName || service.includeEmail != testCase.includeEmail {
+				t.Fatalf("expected includeName=%t includeEmail=%t, got %t %t", testCase.includeName, testCase.includeEmail, service.includeName, service.includeEmail)
 			}
 
 			var response []ParticipantResponse
 			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 				t.Fatalf("decode response: %v", err)
 			}
-			if len(response) != 1 || response[0].Name != testCase.wantName {
+			if len(response) != 1 || response[0].Name != testCase.wantName || response[0].Email != testCase.wantEmailValue {
 				t.Fatalf("unexpected participant response: %#v", response)
 			}
 		})

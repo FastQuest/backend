@@ -23,10 +23,10 @@ func TestCreateClassroomAllowsAuthenticatedUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateClassroom returned error: %v", err)
 	}
-	if response.CreatorID != 6 || response.Name != "Teste" || response.Status != StatusActive {
+	if response.CreatorID != 6 || response.Name != "Teste" || response.Status != StatusActive || !response.IsPrivate {
 		t.Fatalf("unexpected classroom response: %+v", response)
 	}
-	if repository.classroom == nil {
+	if repository.classroom == nil || !repository.classroom.IsPrivate {
 		t.Fatal("expected classroom to be persisted")
 	}
 }

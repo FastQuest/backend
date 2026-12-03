@@ -22,7 +22,7 @@ func (s *service) CreateClassroom(userID uint, name string) (ClassroomResponse, 
 	if userID == 0 || name == "" {
 		return ClassroomResponse{}, ErrInvalidRequest
 	}
-	classroom := Classroom{Name: name, CreatorID: userID, Status: StatusActive}
+	classroom := Classroom{Name: name, CreatorID: userID, IsPrivate: true, Status: StatusActive}
 	if err := s.repository.CreateClassroom(&classroom); err != nil {
 		return ClassroomResponse{}, err
 	}
@@ -65,19 +65,35 @@ func (s *service) AddParticipant(actorID uint, role string, classroomID, userID 
 	return participantResponse(*participant), nil
 }
 
-func (s *service) ListParticipants(actorID uint, role string, classroomID uint, includeName bool) ([]ParticipantResponse, error) {
+func (s *service) RemoveParticipant(actorID uint, role string, classroomID, userID uint) error {
+	if classroomID == 0 || userID == 0 {
+		return ErrInvalidRequest
+	}
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return err
+	}
+	return s.repository.RemoveParticipant(classroomID, userID)
+}
+
+func (s *service) ListParticipants(actorID uint, role string, classroomID uint, includeName, includeEmail bool) ([]ParticipantResponse, error) {
 	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
 		return nil, err
 	}
-	if includeName {
-		participants, err := s.repository.ListParticipantsWithNames(classroomID)
+	if includeName || includeEmail {
+		participants, err := s.repository.ListParticipantsWithDetails(classroomID)
 		if err != nil {
 			return nil, err
 		}
 		responses := make([]ParticipantResponse, len(participants))
 		for i, item := range participants {
 			responses[i] = ParticipantResponse{
-				UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt, Name: item.Name,
+				UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt,
+			}
+			if includeName {
+				responses[i].Name = item.Name
+			}
+			if includeEmail {
+				responses[i].Email = item.Email
 			}
 		}
 		return responses, nil
@@ -272,7 +288,10 @@ func (s *service) authorizeOwner(actorID uint, role string, classroomID uint) er
 }
 
 func classroomResponse(item Classroom) ClassroomResponse {
-	return ClassroomResponse{ID: item.ID, Name: item.Name, CreatorID: item.CreatorID, Status: item.Status, CreatedAt: item.CreatedAt}
+	return ClassroomResponse{
+		ID: item.ID, Name: item.Name, CreatorID: item.CreatorID, IsPrivate: item.IsPrivate,
+		Status: item.Status, CreatedAt: item.CreatedAt,
+	}
 }
 
 func participantResponse(item Participant) ParticipantResponse {

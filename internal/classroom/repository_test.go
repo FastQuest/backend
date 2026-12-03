@@ -47,16 +47,29 @@ type testQuestionOption struct {
 func (testQuestionOption) TableName() string { return "question_option" }
 
 type testUser struct {
-	ID   uint `gorm:"primaryKey"`
-	Name string
+	ID    uint `gorm:"primaryKey"`
+	Name  string
+	Email string
 }
 
 func (testUser) TableName() string { return "users" }
+
+type testLegacyClassroom struct {
+	ID        uint `gorm:"primaryKey"`
+	Name      string
+	CreatorID uint
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (testLegacyClassroom) TableName() string { return "classroom" }
 
 type testLegacySubmission struct {
 	ID            uint `gorm:"primaryKey"`
 	UserID        uint
 	QuestionSetID uint
+	ActivityID    *uint
 	CorrectCount  int
 	AnswersCount  int
 }
@@ -95,12 +108,21 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}
-	if err := db.AutoMigrate(&testUser{}, &Classroom{}); err != nil {
+	if err := db.AutoMigrate(&testUser{}, &testLegacyClassroom{}); err != nil {
 		t.Fatalf("migrate legacy classroom prerequisites: %v", err)
+	}
+	user := testUser{Name: "Migration owner", Email: "owner@example.com"}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create legacy owner: %v", err)
+	}
+	legacyClassroom := testLegacyClassroom{Name: "Existing classroom", CreatorID: user.ID, Status: StatusActive}
+	if err := db.Create(&legacyClassroom).Error; err != nil {
+		t.Fatalf("create legacy classroom: %v", err)
 	}
 	for _, path := range []string{
 		"../../migrations/20261206143000_classroom_collaborators.sql",
 		"../../migrations/20261206143200_classroom_invitations.sql",
+		"../../migrations/20261207100000_classroom_private_by_default.sql",
 	} {
 		migration, err := os.ReadFile(path)
 		if err != nil {
@@ -130,15 +152,15 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 			t.Fatalf("expected migration to create %s", table)
 		}
 	}
-	user := testUser{}
-	if err := db.Create(&user).Error; err != nil {
+	runtimeUser := testUser{}
+	if err := db.Create(&runtimeUser).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	classroom := Classroom{Name: "Migration test", CreatorID: user.ID, Status: StatusActive}
+	classroom := Classroom{Name: "Migration test", CreatorID: runtimeUser.ID, Status: StatusActive}
 	if err := db.Create(&classroom).Error; err != nil {
 		t.Fatalf("create classroom: %v", err)
 	}
-	invitation := Invitation{ID: 9, ClassroomID: classroom.ID, UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	invitation := Invitation{ID: 9, ClassroomID: classroom.ID, UserID: runtimeUser.ID, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := NewRepository(db).CreateInvitation(&invitation); err != nil {
 		t.Fatalf("persist invitation using migrated schema: %v", err)
 	}
@@ -148,6 +170,13 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 	}
 	if count != 1 {
 		t.Fatal("expected invitation to persist using migrated schema")
+	}
+	var migratedClassroom Classroom
+	if err := db.First(&migratedClassroom, legacyClassroom.ID).Error; err != nil {
+		t.Fatalf("load legacy classroom after migration: %v", err)
+	}
+	if !migratedClassroom.IsPrivate {
+		t.Fatal("existing classrooms should be private after migration")
 	}
 }
 
@@ -225,9 +254,20 @@ func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.
 	if _, err := service.AddParticipant(users[1].ID, "Aluno", classroom.ID, users[2].ID); err != nil {
 		t.Fatalf("collaborator adds participant: %v", err)
 	}
-	participants, err := service.ListParticipants(users[1].ID, "Aluno", classroom.ID, false)
+	participants, err := service.ListParticipants(users[1].ID, "Aluno", classroom.ID, false, false)
 	if err != nil || len(participants) != 1 {
 		t.Fatalf("collaborator lists participants: participants=%v err=%v", participants, err)
+	}
+	invitation, err := service.CreateInvitation(users[1].ID, "Aluno", classroom.ID, users[3].ID)
+	if err != nil || invitation.UserID != users[3].ID {
+		t.Fatalf("collaborator should invite participants: invitation=%+v err=%v", invitation, err)
+	}
+	if err := service.RemoveParticipant(users[1].ID, "Aluno", classroom.ID, users[2].ID); err != nil {
+		t.Fatalf("collaborator should remove participants: %v", err)
+	}
+	participants, err = service.ListParticipants(users[1].ID, "Aluno", classroom.ID, false, false)
+	if err != nil || len(participants) != 1 || participants[0].Status != StatusInactive {
+		t.Fatalf("removed participant should remain visible as inactive: participants=%#v err=%v", participants, err)
 	}
 
 	if _, err := service.AddCollaborator(users[1].ID, "Aluno", classroom.ID, users[3].ID); !errors.Is(err, ErrForbidden) {
@@ -244,10 +284,10 @@ func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.
 	}
 }
 
-func TestListParticipantsIncludesNamesOnlyWhenRequested(t *testing.T) {
+func TestListParticipantsIncludesOnlyRequestedDetails(t *testing.T) {
 	db := openClassroomTestDB(t)
-	owner := testUser{Name: "Responsavel"}
-	participantUser := testUser{Name: "Ana Participante"}
+	owner := testUser{Name: "Responsavel", Email: "owner@example.com"}
+	participantUser := testUser{Name: "Ana Participante", Email: "ana@example.com"}
 	for _, user := range []*testUser{&owner, &participantUser} {
 		if err := db.Create(user).Error; err != nil {
 			t.Fatalf("create user: %v", err)
@@ -262,7 +302,7 @@ func TestListParticipantsIncludesNamesOnlyWhenRequested(t *testing.T) {
 	}
 
 	service := NewService(NewRepository(db), db)
-	withoutName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, false)
+	withoutName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, false, false)
 	if err != nil {
 		t.Fatalf("list participants without names: %v", err)
 	}
@@ -270,12 +310,116 @@ func TestListParticipantsIncludesNamesOnlyWhenRequested(t *testing.T) {
 		t.Fatalf("unexpected default participant response: %#v", withoutName)
 	}
 
-	withName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, true)
+	withName, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, true, false)
 	if err != nil {
 		t.Fatalf("list participants with names: %v", err)
 	}
-	if len(withName) != 1 || withName[0].Name != "Ana Participante" || withName[0].UserID != participantUser.ID {
-		t.Fatalf("expected participant name in response: %#v", withName)
+	if len(withName) != 1 || withName[0].Name != "Ana Participante" ||
+		withName[0].Email != "" || withName[0].UserID != participantUser.ID {
+		t.Fatalf("expected only participant name in response: %#v", withName)
+	}
+
+	withEmail, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, false, true)
+	if err != nil {
+		t.Fatalf("list participants with email: %v", err)
+	}
+	if len(withEmail) != 1 || withEmail[0].Name != "" ||
+		withEmail[0].Email != "ana@example.com" || withEmail[0].UserID != participantUser.ID {
+		t.Fatalf("expected only participant email in response: %#v", withEmail)
+	}
+}
+
+func TestRemoveParticipantRevokesAccessAndPreservesSubmissionHistory(t *testing.T) {
+	db := openClassroomTestDB(t)
+	owner := testUser{Name: "Owner", Email: "owner@example.com"}
+	participantUser := testUser{Name: "Participant", Email: "participant@example.com"}
+	for _, user := range []*testUser{&owner, &participantUser} {
+		if err := db.Create(user).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Private class", CreatorID: owner.ID, Status: StatusActive, IsPrivate: true}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	repository := NewRepository(db)
+	participant, err := repository.AddParticipant(classroom.ID, participantUser.ID)
+	if err != nil {
+		t.Fatalf("add participant: %v", err)
+	}
+	version := QuestionSetVersion{QuestionSetID: 55, VersionNumber: 1, CreatedBy: owner.ID}
+	if err := db.Create(&version).Error; err != nil {
+		t.Fatalf("create question-set version: %v", err)
+	}
+	activity := Activity{ClassroomID: classroom.ID, VersionID: version.ID, Title: "Quiz", Status: StatusActive}
+	if err := db.Create(&activity).Error; err != nil {
+		t.Fatalf("create activity: %v", err)
+	}
+	submission := testLegacySubmission{
+		UserID: participantUser.ID, QuestionSetID: version.QuestionSetID,
+		ActivityID: &activity.ID, CorrectCount: 1, AnswersCount: 1,
+	}
+	if err := db.Create(&submission).Error; err != nil {
+		t.Fatalf("create historical submission: %v", err)
+	}
+	answer := testLegacyAnswer{SubmissionID: submission.ID, QuestionID: 34, QuestionOptionID: 133, IsCorrect: true}
+	if err := db.Create(&answer).Error; err != nil {
+		t.Fatalf("create historical answer: %v", err)
+	}
+
+	service := NewService(repository, db)
+	classrooms, err := repository.ListClassroomsForUser(owner.ID)
+	if err != nil || len(classrooms) != 1 || !classrooms[0].IsPrivate {
+		t.Fatalf("creator should see their private classroom: classrooms=%#v err=%v", classrooms, err)
+	}
+	classrooms, err = repository.ListClassroomsForUser(participantUser.ID)
+	if err != nil || len(classrooms) != 1 {
+		t.Fatalf("active participant should see the classroom: classrooms=%#v err=%v", classrooms, err)
+	}
+
+	if err := service.RemoveParticipant(owner.ID, "Professor", classroom.ID, participantUser.ID); err != nil {
+		t.Fatalf("remove participant: %v", err)
+	}
+	if _, err := repository.GetSubmissionContext(activity.ID, participantUser.ID); !errors.Is(err, ErrNotActiveParticipant) {
+		t.Fatalf("removed participant should lose access to activity submissions: %v", err)
+	}
+	activities, err := repository.ListActivitiesForUser(classroom.ID, participantUser.ID, false)
+	if err != nil || len(activities) != 0 {
+		t.Fatalf("removed participant should not list classroom activities: activities=%#v err=%v", activities, err)
+	}
+	classrooms, err = repository.ListClassroomsForUser(participantUser.ID)
+	if err != nil || len(classrooms) != 0 {
+		t.Fatalf("removed participant should no longer see the classroom: classrooms=%#v err=%v", classrooms, err)
+	}
+	var submissionCount, answerCount int64
+	if err := db.Model(&testLegacySubmission{}).Where("id = ?", submission.ID).Count(&submissionCount).Error; err != nil {
+		t.Fatalf("count historical submission: %v", err)
+	}
+	if err := db.Model(&testLegacyAnswer{}).Where("submission_id = ?", submission.ID).Count(&answerCount).Error; err != nil {
+		t.Fatalf("count historical answers: %v", err)
+	}
+	if submissionCount != 1 || answerCount != 1 {
+		t.Fatalf("removing participant must preserve submission history: submissions=%d answers=%d", submissionCount, answerCount)
+	}
+	participants, err := service.ListParticipants(owner.ID, "Professor", classroom.ID, true, true)
+	if err != nil || len(participants) != 1 ||
+		participants[0].Status != StatusInactive ||
+		participants[0].Name != participantUser.Name ||
+		participants[0].Email != participantUser.Email {
+		t.Fatalf("participant roster should retain inactive user details: participants=%#v err=%v", participants, err)
+	}
+	if _, err := service.AddParticipant(owner.ID, "Professor", classroom.ID, participantUser.ID); err != nil {
+		t.Fatalf("owner should be able to reactivate removed participant: %v", err)
+	}
+	var reactivated Participant
+	if err := db.Where("classroom_id = ? AND user_id = ?", classroom.ID, participantUser.ID).First(&reactivated).Error; err != nil {
+		t.Fatalf("query reactivated participant: %v", err)
+	}
+	if reactivated.ID != participant.ID || reactivated.Status != StatusActive {
+		t.Fatalf("participant should be reactivated in place: before=%+v after=%+v", participant, reactivated)
+	}
+	if _, err := repository.GetSubmissionContext(activity.ID, participantUser.ID); err != nil {
+		t.Fatalf("reactivated participant should regain activity access: %v", err)
 	}
 }
 
