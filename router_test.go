@@ -64,6 +64,7 @@ func TestRoutesWiring(t *testing.T) {
 		{http.MethodGet, "/classroom-invitations/test-token"},
 		{http.MethodPost, "/classroom-invitations/test-token/accept"},
 		{http.MethodGet, "/classrooms/1/invitations"},
+		{http.MethodGet, "/classrooms/1/activities/2/results"},
 	}
 	for _, route := range invitationRoutes {
 		var m mux.RouteMatch

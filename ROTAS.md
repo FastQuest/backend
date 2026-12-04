@@ -71,9 +71,10 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | `POST` | `/classrooms/{id}/collaborators` | Responsável/Admin | Concede a um usuário acesso de gestão à turma. |
 | `GET` | `/classrooms/{id}/collaborators` | Responsável/colaborador/Admin | Lista colaboradores ativos. |
 | `DELETE` | `/classrooms/{id}/collaborators/{userID}` | Responsável/Admin | Revoga o acesso de um colaborador. |
-| `POST` | `/classrooms/{id}/activities` | Responsável/colaborador/Admin | Cria atividade e congela a lista em uma versão imutável. |
-| `GET` | `/classrooms/{id}/activities` | Responsável/colaborador/participante ativo/Admin | Lista atividades com questões e alternativas congeladas, sem expor o gabarito. |
+| `POST` | `/classrooms/{id}/activities` | Responsável/colaborador/Admin | Cria atividade a partir de uma lista, congela uma versão imutável e aceita `deadline_at` opcional. |
+| `GET` | `/classrooms/{id}/activities` | Responsável/colaborador/participante ativo/Admin | Lista atividades, prazo e questões/alternativas congeladas, sem expor o gabarito. |
 | `PUT` | `/classrooms/{id}/activities/{activityID}/status` | Responsável/colaborador/Admin | Encerra (`inactive`) ou reabre (`active`) atividade. |
+| `GET` | `/classrooms/{id}/activities/{activityID}/results` | Responsável/colaborador/Admin | Lista submissões da atividade com classificação de prazo e participantes pendentes. |
 | `GET` | `/classrooms/{id}/submissions` | Responsável/colaborador/Admin | Consulta os resultados das submissões da turma; aceita filtro opcional `activity_id`. |
 | `GET` | `/answers/performance` | Protegido | Retorna o desempenho do usuário por matéria. |
 | `GET` | `/answers/overall-performance` | Protegido | Retorna o desempenho geral do usuário. |
@@ -82,6 +83,10 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | `GET` | `/submissions/{id}` | Dono/responsável/colaborador/Admin | Retorna uma submissão; participante não dono não pode consultar detalhes de outros. |
 
 Para submeter a uma atividade, inclua `activity_id` no corpo de `POST /submissions`. O usuário deve ser participante ativo; a lista e as opções são validadas contra o snapshot associado à atividade. Cada participante pode enviar apenas uma submissão por atividade; uma tentativa duplicada retorna `409 Conflict`. Sem `activity_id`, a submissão continua sendo independente, pode ser repetida e não é contabilizada para nenhuma atividade.
+
+Ao criar uma atividade, `deadline_at` é opcional e deve ser uma data/hora RFC 3339, por exemplo `2026-12-10T23:59:00-03:00`. O prazo vencido não bloqueia submissões: os resultados classificam cada submissão como `on_time`, `late` ou `no_deadline`; participantes ativos sem submissão aparecem como `pending`. Use `GET /classrooms/{id}/activities/{activityID}/results` para consultar a classificação. O endpoint inclui também submissões históricas de participantes removidos, mas não marca participantes inativos sem submissão como pendentes.
+
+A atribuição cria um novo snapshot da lista original, incluindo texto, alternativas, gabarito e ordem. Alterações posteriores na lista não modificam atividades já criadas. Para mudar o conteúdo, crie outra atividade; submissões diretas à lista, sem `activity_id`, não satisfazem atividade alguma nem são vinculadas retroativamente.
 
 Turmas são privadas por padrão; somente o responsável, colaboradores ativos, participantes ativos e Admins têm acesso conforme suas permissões. Colaboradores têm as mesmas permissões operacionais do responsável na turma, incluindo gerir participantes/atividades e consultar resultados, mas não podem excluir a turma. Somente o responsável ou um Admin pode conceder ou revogar esse vínculo. Participantes podem consultar apenas as próprias submissões; responsáveis e colaboradores podem consultar detalhes quando a submissão está vinculada à turma autorizada.
 

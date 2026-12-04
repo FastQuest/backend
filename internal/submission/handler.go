@@ -278,6 +278,53 @@ func (h *Handler) GetClassroomSubmissions(w http.ResponseWriter, r *http.Request
 	}, http.StatusOK)
 }
 
+// GetActivityResults returns submitted and pending participant results for an activity.
+// @Summary List classroom activity results
+// @Description Labels submissions as on_time, late, or no_deadline; active participants without a submission are pending.
+// @Tags Submissions
+// @Produce json
+// @Param id path integer true "Classroom ID"
+// @Param activityID path integer true "Activity ID"
+// @Success 200 {object} ActivityResultsResponse
+// @Failure 400 {object} apiresp.ErrorResponse "Invalid classroom or activity ID"
+// @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can view results"
+// @Failure 404 {object} apiresp.ErrorResponse "Activity not found in classroom"
+// @Failure 500 {object} apiresp.ErrorResponse "Internal server error"
+// @Security BearerAuth
+// @Router /classrooms/{id}/activities/{activityID}/results [get]
+func (h *Handler) GetActivityResults(w http.ResponseWriter, r *http.Request) {
+	userID, ok := appcontext.GetUserID(r.Context())
+	if !ok {
+		apiresp.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "User ID not found in context")
+		return
+	}
+	role, _ := appcontext.GetRole(r.Context())
+	classroomID, err := strconv.ParseUint(mux.Vars(r)["id"], 10, 32)
+	if err != nil || classroomID == 0 {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid classroom ID")
+		return
+	}
+	activityID, err := strconv.ParseUint(mux.Vars(r)["activityID"], 10, 32)
+	if err != nil || activityID == 0 {
+		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid activity ID")
+		return
+	}
+	response, err := h.service.GetActivityResults(userID, role, uint(classroomID), uint(activityID))
+	if err != nil {
+		switch {
+		case errors.Is(err, classroom.ErrForbidden):
+			apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Only classroom managers can view results")
+		case errors.Is(err, ErrActivityNotFound):
+			apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Activity not found in classroom")
+		default:
+			apiresp.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Request failed")
+		}
+		return
+	}
+	writeJSON(w, response, http.StatusOK)
+}
+
 func writeJSON(w http.ResponseWriter, payload any, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

@@ -3,6 +3,7 @@ package submission
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	answerdomain "flashquest/internal/answer"
 	"flashquest/internal/classroom"
@@ -166,6 +167,45 @@ func (s *service) GetClassroomSubmissions(actorID uint, role string, classroomID
 	return toResponses(submissions), total, nil
 }
 
+func (s *service) GetActivityResults(actorID uint, role string, classroomID, activityID uint) (ActivityResultsResponse, error) {
+	if s.activityService == nil {
+		return ActivityResultsResponse{}, classroom.ErrForbidden
+	}
+	if err := s.activityService.CanManageClassroom(actorID, role, classroomID); err != nil {
+		return ActivityResultsResponse{}, err
+	}
+	results, err := s.repository.GetActivityResults(classroomID, activityID)
+	if err != nil {
+		return ActivityResultsResponse{}, err
+	}
+	response := ActivityResultsResponse{
+		ActivityID:   results.ActivityID,
+		DeadlineAt:   results.DeadlineAt,
+		Participants: make([]ActivityParticipantResultResponse, len(results.Participants)),
+	}
+	for i, participant := range results.Participants {
+		participantResponse := ActivityParticipantResultResponse{
+			UserID: participant.UserID, Name: participant.Name, Email: participant.Email,
+			Status:      ActivityParticipantStatusSubmitted,
+			Submissions: make([]ActivitySubmissionResultResponse, len(participant.Submissions)),
+		}
+		if len(participant.Submissions) == 0 {
+			participantResponse.Status = ActivityParticipantStatusPending
+		}
+		for j, submission := range participant.Submissions {
+			participantResponse.Submissions[j] = ActivitySubmissionResultResponse{
+				ID:           submission.ID,
+				Status:       activitySubmissionStatus(results.DeadlineAt, submission.SubmittedAt),
+				CorrectCount: submission.CorrectCount,
+				AnswersCount: submission.AnswersCount,
+				SubmittedAt:  submission.SubmittedAt,
+			}
+		}
+		response.Participants[i] = participantResponse
+	}
+	return response, nil
+}
+
 func (s *service) GetSubmissionByID(actorID uint, role string, submissionID uint, includes string) (*Response, error) {
 	submission, err := s.repository.GetSubmissionByID(submissionID, includes)
 	if err != nil {
@@ -185,6 +225,24 @@ func (s *service) GetSubmissionByID(actorID uint, role string, submissionID uint
 
 	response := toResponse(*submission)
 	return &response, nil
+}
+
+const (
+	ActivityParticipantStatusPending   = "pending"
+	ActivityParticipantStatusSubmitted = "submitted"
+	ActivitySubmissionStatusOnTime     = "on_time"
+	ActivitySubmissionStatusLate       = "late"
+	ActivitySubmissionStatusNoDeadline = "no_deadline"
+)
+
+func activitySubmissionStatus(deadlineAt *time.Time, submittedAt time.Time) string {
+	if deadlineAt == nil {
+		return ActivitySubmissionStatusNoDeadline
+	}
+	if submittedAt.After(*deadlineAt) {
+		return ActivitySubmissionStatusLate
+	}
+	return ActivitySubmissionStatusOnTime
 }
 
 func toResponses(submissions []Submission) []Response {

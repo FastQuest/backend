@@ -9,4 +9,5 @@ func RegisterRoutes(router *mux.Router, service Service) {
 	router.HandleFunc("/submissions", handler.GetUserSubmissions).Methods("GET")
 	router.HandleFunc("/submissions/{id}", handler.GetSubmission).Methods("GET")
 	router.HandleFunc("/classrooms/{id}/submissions", handler.GetClassroomSubmissions).Methods("GET")
+	router.HandleFunc("/classrooms/{id}/activities/{activityID}/results", handler.GetActivityResults).Methods("GET")
 }

@@ -5,8 +5,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"flashquest/internal/answer"
+	"flashquest/internal/classroom"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -63,6 +65,102 @@ func TestGormRepositoryPreloadsSubmissionIncludes(t *testing.T) {
 	}
 	if total != 1 || len(submissions) != 1 || submissions[0].ID != created.ID {
 		t.Fatalf("unexpected submission list: total=%d submissions=%#v", total, submissions)
+	}
+}
+
+func TestGetActivityResultsIncludesOnlyLinkedSubmissionsAndPendingActiveParticipants(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&User{}, &Submission{}, &classroom.Classroom{}, &classroom.Participant{},
+		&classroom.QuestionSetVersion{}, &classroom.Activity{},
+	); err != nil {
+		t.Fatalf("migrate activity result models: %v", err)
+	}
+
+	users := []User{
+		{ID: 1, Name: "Owner", Email: "owner@example.com"},
+		{ID: 2, Name: "On time", Email: "ontime@example.com"},
+		{ID: 3, Name: "Pending", Email: "pending@example.com"},
+		{ID: 4, Name: "Removed historical", Email: "removed@example.com"},
+		{ID: 5, Name: "Removed without result", Email: "absent@example.com"},
+	}
+	for i := range users {
+		if err := db.Create(&users[i]).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	class := classroom.Classroom{ID: 7, Name: "Biology", CreatorID: users[0].ID, Status: classroom.StatusActive}
+	if err := db.Create(&class).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	version := classroom.QuestionSetVersion{ID: 1, QuestionSetID: 12, VersionNumber: 1, CreatedBy: users[0].ID}
+	if err := db.Create(&version).Error; err != nil {
+		t.Fatalf("create question-set version: %v", err)
+	}
+	deadline := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	activity := classroom.Activity{ID: 9, ClassroomID: class.ID, VersionID: 1, Title: "Quiz", Status: classroom.StatusActive, DeadlineAt: &deadline}
+	if err := db.Create(&activity).Error; err != nil {
+		t.Fatalf("create activity: %v", err)
+	}
+	participants := []classroom.Participant{
+		{ClassroomID: class.ID, UserID: users[1].ID, Status: classroom.StatusActive},
+		{ClassroomID: class.ID, UserID: users[2].ID, Status: classroom.StatusActive},
+		{ClassroomID: class.ID, UserID: users[3].ID, Status: classroom.StatusInactive},
+		{ClassroomID: class.ID, UserID: users[4].ID, Status: classroom.StatusInactive},
+	}
+	for i := range participants {
+		if err := db.Create(&participants[i]).Error; err != nil {
+			t.Fatalf("create participant: %v", err)
+		}
+	}
+	activityID := activity.ID
+	onTime := Submission{
+		UserID: users[1].ID, QuestionSetID: 12, ActivityID: &activityID,
+		ActivitySubmissionLocked: true, CorrectCount: 3, AnswersCount: 4,
+		CreatedAt: deadline,
+	}
+	lateRemoved := Submission{
+		UserID: users[3].ID, QuestionSetID: 12, ActivityID: &activityID,
+		ActivitySubmissionLocked: true, CorrectCount: 1, AnswersCount: 4,
+		CreatedAt: deadline.Add(time.Second),
+	}
+	independent := Submission{
+		UserID: users[2].ID, QuestionSetID: 12, CorrectCount: 4, AnswersCount: 4,
+	}
+	for _, submission := range []*Submission{&onTime, &lateRemoved, &independent} {
+		if err := db.Create(submission).Error; err != nil {
+			t.Fatalf("create submission: %v", err)
+		}
+	}
+
+	results, err := NewRepository(db).GetActivityResults(class.ID, activity.ID)
+	if err != nil {
+		t.Fatalf("get activity results: %v", err)
+	}
+	if results.DeadlineAt == nil || !results.DeadlineAt.Equal(deadline) {
+		t.Fatalf("expected activity deadline, got %v", results.DeadlineAt)
+	}
+	if len(results.Participants) != 3 {
+		t.Fatalf("expected active participants and historical submitter only, got %#v", results.Participants)
+	}
+	byUser := make(map[uint]ActivityParticipantResult, len(results.Participants))
+	for _, participant := range results.Participants {
+		byUser[participant.UserID] = participant
+	}
+	if len(byUser[users[1].ID].Submissions) != 1 || byUser[users[1].ID].Submissions[0].ID != onTime.ID {
+		t.Fatalf("activity result should contain the linked submission: %#v", byUser[users[1].ID])
+	}
+	if len(byUser[users[2].ID].Submissions) != 0 {
+		t.Fatalf("independent list submission must not satisfy the activity: %#v", byUser[users[2].ID])
+	}
+	if _, exists := byUser[users[4].ID]; exists {
+		t.Fatal("inactive participant without submission should not be listed as pending")
+	}
+	if len(byUser[users[3].ID].Submissions) != 1 || byUser[users[3].ID].Submissions[0].ID != lateRemoved.ID {
+		t.Fatalf("historical submission should remain visible after participant removal: %#v", byUser[users[3].ID])
 	}
 }
 

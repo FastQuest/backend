@@ -54,3 +54,25 @@ type ListResponse struct {
 	Data       []Response         `json:"data"`
 	Pagination PaginationResponse `json:"pagination"`
 }
+
+type ActivityResultsResponse struct {
+	ActivityID   uint                                `json:"activity_id"`
+	DeadlineAt   *time.Time                          `json:"deadline_at"`
+	Participants []ActivityParticipantResultResponse `json:"participants"`
+}
+
+type ActivityParticipantResultResponse struct {
+	UserID      uint                               `json:"user_id"`
+	Name        string                             `json:"name"`
+	Email       string                             `json:"email"`
+	Status      string                             `json:"status"`
+	Submissions []ActivitySubmissionResultResponse `json:"submissions"`
+}
+
+type ActivitySubmissionResultResponse struct {
+	ID           uint      `json:"id"`
+	Status       string    `json:"status"`
+	CorrectCount int       `json:"correct_count"`
+	AnswersCount int       `json:"answers_count"`
+	SubmittedAt  time.Time `json:"submitted_at"`
+}

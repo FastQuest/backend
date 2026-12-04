@@ -20,6 +20,8 @@ type stubRepository struct {
 	answers                  []answer.Answer
 	err                      error
 	classroomSubmissionCalls int
+	activityResults          *ActivityResults
+	activityResultsCalls     int
 }
 
 func (r *stubRepository) CreateSubmission(submission *Submission) (*Submission, error) {
@@ -55,6 +57,11 @@ func (r *stubRepository) GetSubmissionsByClassroomID(uint, *uint, int, int) ([]S
 
 func (r *stubRepository) GetSubmissionByID(uint, string) (*Submission, error) {
 	return r.submission, nil
+}
+
+func (r *stubRepository) GetActivityResults(uint, uint) (*ActivityResults, error) {
+	r.activityResultsCalls++
+	return r.activityResults, r.err
 }
 
 type stubQuestionOptionService struct {
@@ -357,10 +364,79 @@ func TestClassroomResultsRequireManagerAccess(t *testing.T) {
 	}
 }
 
+func TestActivityResultsClassifyDeadlineAndPendingParticipants(t *testing.T) {
+	deadline := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	repository := &stubRepository{activityResults: &ActivityResults{
+		ActivityID: 8, DeadlineAt: &deadline,
+		Participants: []ActivityParticipantResult{
+			{
+				UserID: 1, Name: "On time", Submissions: []ActivitySubmissionResult{
+					{ID: 11, SubmittedAt: deadline, CorrectCount: 3, AnswersCount: 4},
+				},
+			},
+			{
+				UserID: 2, Name: "Late", Submissions: []ActivitySubmissionResult{
+					{ID: 12, SubmittedAt: deadline.Add(time.Second), CorrectCount: 2, AnswersCount: 4},
+				},
+			},
+			{UserID: 3, Name: "Pending", Submissions: []ActivitySubmissionResult{}},
+		},
+	}}
+	activityService := &stubActivityService{}
+	service := NewService(repository, &stubQuestionOptionService{}, &stubQuestionSetService{}, activityService)
+
+	results, err := service.GetActivityResults(5, "Professor", 7, 8)
+	if err != nil {
+		t.Fatalf("get activity results: %v", err)
+	}
+	if results.ActivityID != 8 || results.DeadlineAt == nil || !results.DeadlineAt.Equal(deadline) {
+		t.Fatalf("unexpected activity result envelope: %+v", results)
+	}
+	if len(results.Participants) != 3 ||
+		results.Participants[0].Submissions[0].Status != ActivitySubmissionStatusOnTime ||
+		results.Participants[1].Submissions[0].Status != ActivitySubmissionStatusLate ||
+		results.Participants[2].Status != ActivityParticipantStatusPending {
+		t.Fatalf("unexpected deadline and pending classifications: %#v", results.Participants)
+	}
+
+	activityService.managerErr = classroom.ErrForbidden
+	if _, err := service.GetActivityResults(6, "Aluno", 7, 8); !errors.Is(err, classroom.ErrForbidden) {
+		t.Fatalf("non-manager should not view activity results: %v", err)
+	}
+	if repository.activityResultsCalls != 1 {
+		t.Fatalf("unauthorized result request must not query repository, got %d calls", repository.activityResultsCalls)
+	}
+}
+
+func TestActivityResultsWithoutDeadlineDoNotMarkSubmissionsLate(t *testing.T) {
+	repository := &stubRepository{activityResults: &ActivityResults{
+		ActivityID: 9,
+		Participants: []ActivityParticipantResult{
+			{
+				UserID: 1, Submissions: []ActivitySubmissionResult{
+					{ID: 13, SubmittedAt: time.Now().UTC()},
+				},
+			},
+			{UserID: 2},
+		},
+	}}
+	service := NewService(repository, &stubQuestionOptionService{}, &stubQuestionSetService{}, &stubActivityService{})
+
+	results, err := service.GetActivityResults(5, "Professor", 7, 9)
+	if err != nil {
+		t.Fatalf("get results without deadline: %v", err)
+	}
+	if results.Participants[0].Submissions[0].Status != ActivitySubmissionStatusNoDeadline ||
+		results.Participants[1].Status != ActivityParticipantStatusPending {
+		t.Fatalf("no-deadline activity should remain available and pending participants visible: %#v", results.Participants)
+	}
+}
+
 type testClassroomActivity struct {
 	ID          uint `gorm:"primaryKey"`
 	ClassroomID uint
 	Status      string
+	DeadlineAt  *time.Time
 	UpdatedAt   time.Time
 }
 
