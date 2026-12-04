@@ -43,7 +43,7 @@ type Repository interface {
 	ListCollaborators(classroomID uint) ([]Collaborator, error)
 	RemoveCollaborator(classroomID, userID uint) error
 	IsCollaborator(classroomID, userID uint) (bool, error)
-	CreateActivity(classroomID, questionSetID, createdBy uint, title string, allowPrivateQuestionSet bool) (*Activity, error)
+	CreateActivity(classroomID, questionSetID, createdBy uint, title string, deadlineAt *time.Time, allowPrivateQuestionSet bool) (*Activity, error)
 	ListActivitiesForUser(classroomID, userID uint, allowAdmin bool) ([]Activity, error)
 	GetSubmissionContext(activityID, userID uint) (*SubmissionContext, error)
 	GetActivityClassroomID(activityID uint) (uint, error)
@@ -68,7 +68,7 @@ type Service interface {
 	RemoveCollaborator(actorID uint, role string, classroomID, userID uint) error
 	CanManageClassroom(actorID uint, role string, classroomID uint) error
 	CanManageActivity(actorID uint, role string, activityID uint) error
-	CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string) (ActivityResponse, error)
+	CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string, deadlineAt *time.Time) (ActivityResponse, error)
 	UpdateActivityStatus(actorID uint, role string, classroomID, activityID uint, status string) error
 	ListActivities(userID uint, role string, classroomID uint) ([]ActivityDetailResponse, error)
 	GetSubmissionContext(activityID, userID uint) (*SubmissionContext, error)

@@ -103,6 +103,7 @@ type Activity struct {
 	VersionID   uint   `gorm:"not null"`
 	Title       string `gorm:"not null"`
 	Status      string `gorm:"not null"`
+	DeadlineAt  *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Version     QuestionSetVersion `gorm:"foreignKey:VersionID"`

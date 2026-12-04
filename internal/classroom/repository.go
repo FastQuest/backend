@@ -312,7 +312,7 @@ func (r *gormRepository) IsCollaborator(classroomID, userID uint) (bool, error) 
 	return count > 0, err
 }
 
-func (r *gormRepository) CreateActivity(classroomID, questionSetID, createdBy uint, title string, allowPrivateQuestionSet bool) (*Activity, error) {
+func (r *gormRepository) CreateActivity(classroomID, questionSetID, createdBy uint, title string, deadlineAt *time.Time, allowPrivateQuestionSet bool) (*Activity, error) {
 	var activity Activity
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var classroom Classroom
@@ -411,7 +411,7 @@ func (r *gormRepository) CreateActivity(classroomID, questionSetID, createdBy ui
 
 		activity = Activity{
 			ClassroomID: classroomID, VersionID: version.ID,
-			Title: title, Status: StatusActive,
+			Title: title, Status: StatusActive, DeadlineAt: deadlineAt,
 		}
 		if err := tx.Create(&activity).Error; err != nil {
 			return err

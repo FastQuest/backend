@@ -271,7 +271,7 @@ func (s *service) CanManageActivity(actorID uint, role string, activityID uint) 
 	return s.authorizeManager(actorID, role, classroomID)
 }
 
-func (s *service) CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string) (ActivityResponse, error) {
+func (s *service) CreateActivity(actorID uint, role string, classroomID, questionSetID uint, title string, deadlineAt *time.Time) (ActivityResponse, error) {
 	title = strings.TrimSpace(title)
 	if classroomID == 0 || questionSetID == 0 || title == "" {
 		return ActivityResponse{}, ErrInvalidRequest
@@ -279,7 +279,7 @@ func (s *service) CreateActivity(actorID uint, role string, classroomID, questio
 	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
 		return ActivityResponse{}, err
 	}
-	activity, err := s.repository.CreateActivity(classroomID, questionSetID, actorID, title, role == "Admin")
+	activity, err := s.repository.CreateActivity(classroomID, questionSetID, actorID, title, deadlineAt, role == "Admin")
 	if err != nil {
 		return ActivityResponse{}, err
 	}
@@ -410,7 +410,7 @@ func activityResponse(item Activity) ActivityResponse {
 	return ActivityResponse{
 		ID: item.ID, ClassroomID: item.ClassroomID, VersionID: item.VersionID,
 		QuestionSetID: item.Version.QuestionSetID, Title: item.Title,
-		Status: item.Status, CreatedAt: item.CreatedAt,
+		Status: item.Status, DeadlineAt: item.DeadlineAt, CreatedAt: item.CreatedAt,
 	}
 }
 
@@ -418,7 +418,7 @@ func activityDetailResponse(item Activity) ActivityDetailResponse {
 	response := ActivityDetailResponse{
 		ID: item.ID, ClassroomID: item.ClassroomID, VersionID: item.VersionID,
 		QuestionSetID: item.Version.QuestionSetID, Title: item.Title,
-		Status: item.Status, CreatedAt: item.CreatedAt,
+		Status: item.Status, DeadlineAt: item.DeadlineAt, CreatedAt: item.CreatedAt,
 		Questions: make([]ActivityQuestionResponse, len(item.Version.Questions)),
 	}
 	for i, question := range item.Version.Questions {

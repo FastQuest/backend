@@ -28,8 +28,9 @@ type UpdateClassroomStatusRequest struct {
 }
 
 type CreateActivityRequest struct {
-	Title         string `json:"title"`
-	QuestionSetID uint   `json:"question_set_id"`
+	Title         string     `json:"title"`
+	QuestionSetID uint       `json:"question_set_id"`
+	DeadlineAt    *time.Time `json:"deadline_at,omitempty"`
 }
 
 type ClassroomResponse struct {
@@ -75,13 +76,14 @@ type CollaboratorResponse struct {
 }
 
 type ActivityResponse struct {
-	ID            uint      `json:"id"`
-	ClassroomID   uint      `json:"classroom_id"`
-	VersionID     uint      `json:"version_id"`
-	QuestionSetID uint      `json:"question_set_id"`
-	Title         string    `json:"title"`
-	Status        string    `json:"status"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            uint       `json:"id"`
+	ClassroomID   uint       `json:"classroom_id"`
+	VersionID     uint       `json:"version_id"`
+	QuestionSetID uint       `json:"question_set_id"`
+	Title         string     `json:"title"`
+	Status        string     `json:"status"`
+	DeadlineAt    *time.Time `json:"deadline_at"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type ActivityDetailResponse struct {
@@ -91,6 +93,7 @@ type ActivityDetailResponse struct {
 	QuestionSetID uint                       `json:"question_set_id"`
 	Title         string                     `json:"title"`
 	Status        string                     `json:"status"`
+	DeadlineAt    *time.Time                 `json:"deadline_at"`
 	CreatedAt     time.Time                  `json:"created_at"`
 	Questions     []ActivityQuestionResponse `json:"questions"`
 }

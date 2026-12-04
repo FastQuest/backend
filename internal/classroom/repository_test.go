@@ -223,6 +223,53 @@ func makeInvitationRecipientNullableSQLite(db *gorm.DB) error {
 	return nil
 }
 
+func TestActivityDeadlineMigrationAddsNullableColumn(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE classroom_activity (id INTEGER PRIMARY KEY, title TEXT NOT NULL)`).Error; err != nil {
+		t.Fatalf("create legacy activity table: %v", err)
+	}
+	migration, err := os.ReadFile("../../migrations/20261207120000_activity_deadline.sql")
+	if err != nil {
+		t.Fatalf("read activity deadline migration: %v", err)
+	}
+	upSection := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+	var migrationSQL strings.Builder
+	for _, line := range strings.Split(upSection, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "--") || strings.TrimSpace(line) == "" {
+			continue
+		}
+		migrationSQL.WriteString(line)
+		migrationSQL.WriteByte('\n')
+	}
+	for _, statement := range strings.Split(migrationSQL.String(), ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatalf("apply deadline migration statement %q: %v", statement, err)
+		}
+	}
+	if !db.Migrator().HasColumn("classroom_activity", "deadline_at") {
+		t.Fatal("expected deadline_at column to be added")
+	}
+	if err := db.Exec(`INSERT INTO classroom_activity (id, title) VALUES (1, 'No deadline')`).Error; err != nil {
+		t.Fatalf("legacy activity should default to no deadline: %v", err)
+	}
+	var activity struct {
+		DeadlineAt *time.Time
+	}
+	if err := db.Table("classroom_activity").Select("deadline_at").Where("id = ?", 1).Scan(&activity).Error; err != nil {
+		t.Fatalf("read null deadline: %v", err)
+	}
+	if activity.DeadlineAt != nil {
+		t.Fatalf("activities without a deadline must remain null, got %v", activity.DeadlineAt)
+	}
+}
+
 func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
 	db := openClassroomTestDB(t)
 	users := make([]testUser, 3)
@@ -686,12 +733,29 @@ func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
 	if err := db.Create(&question).Error; err != nil {
 		t.Fatalf("create question: %v", err)
 	}
+	firstQuestion := testQuestion{Statement: "Question first in the list"}
+	if err := db.Create(&firstQuestion).Error; err != nil {
+		t.Fatalf("create first question: %v", err)
+	}
 	option := testQuestionOption{QuestionID: question.ID, Text: "Original option", IsCorrect: true}
 	if err := db.Create(&option).Error; err != nil {
 		t.Fatalf("create question option: %v", err)
 	}
-	if err := db.Create(&testQuestionSetQuestion{QuestionSetID: questionSet.ID, QuestionID: question.ID, Position: 1}).Error; err != nil {
-		t.Fatalf("add question to set: %v", err)
+	secondOption := testQuestionOption{QuestionID: question.ID, Text: "Second option", IsCorrect: false}
+	if err := db.Create(&secondOption).Error; err != nil {
+		t.Fatalf("create second question option: %v", err)
+	}
+	firstQuestionOption := testQuestionOption{QuestionID: firstQuestion.ID, Text: "First question option", IsCorrect: true}
+	if err := db.Create(&firstQuestionOption).Error; err != nil {
+		t.Fatalf("create first question option: %v", err)
+	}
+	for _, item := range []testQuestionSetQuestion{
+		{QuestionSetID: questionSet.ID, QuestionID: question.ID, Position: 2},
+		{QuestionSetID: questionSet.ID, QuestionID: firstQuestion.ID, Position: 1},
+	} {
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatalf("add question to set: %v", err)
+		}
 	}
 	legacySubmission := testLegacySubmission{UserID: user.ID, QuestionSetID: questionSet.ID, CorrectCount: 1, AnswersCount: 1}
 	if err := db.Create(&legacySubmission).Error; err != nil {
@@ -705,9 +769,13 @@ func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
 		t.Fatalf("create legacy answer: %v", err)
 	}
 
-	activity, err := repo.CreateActivity(classroom.ID, questionSet.ID, user.ID, "Quiz", false)
+	deadline := time.Now().UTC().Add(-time.Hour)
+	activity, err := repo.CreateActivity(classroom.ID, questionSet.ID, user.ID, "Quiz", &deadline, false)
 	if err != nil {
 		t.Fatalf("create activity: %v", err)
+	}
+	if activity.DeadlineAt == nil || !activity.DeadlineAt.Equal(deadline) {
+		t.Fatalf("activity should retain its optional deadline: %+v", activity.DeadlineAt)
 	}
 	var answerCount int64
 	if err := db.Model(&testLegacyAnswer{}).Where("submission_id = ?", legacySubmission.ID).Count(&answerCount).Error; err != nil {
@@ -727,32 +795,46 @@ func TestCreateActivityFreezesQuestionAndOptionContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get activity submission context: %v", err)
 	}
-	if context.QuestionSetID != questionSet.ID || len(context.Questions) != 1 || context.Questions[0].ID != question.ID {
+	if context.QuestionSetID != questionSet.ID || len(context.Questions) != 2 ||
+		context.Questions[0].ID != firstQuestion.ID || context.Questions[1].ID != question.ID {
 		t.Fatalf("unexpected snapshot: %+v", context)
 	}
-	correct, ok := context.Questions[0].Options[option.ID]
+	correct, ok := context.Questions[1].Options[option.ID]
 	if !ok || !correct {
-		t.Fatalf("expected original option correctness to remain true, got options %#v", context.Questions[0].Options)
+		t.Fatalf("expected original option correctness to remain true, got options %#v", context.Questions[1].Options)
 	}
 	var frozenQuestion VersionQuestion
-	if err := db.First(&frozenQuestion, "version_id = ?", activity.VersionID).Error; err != nil {
+	if err := db.First(&frozenQuestion, "version_id = ? AND source_question_id = ?", activity.VersionID, question.ID).Error; err != nil {
 		t.Fatalf("load frozen question: %v", err)
 	}
-	if frozenQuestion.Statement != "Original question" {
+	if frozenQuestion.Statement != "Original question" || frozenQuestion.Position != 2 {
 		t.Fatalf("expected original question text, got %q", frozenQuestion.Statement)
 	}
 	var frozenOption VersionOption
-	if err := db.First(&frozenOption, "version_question_id = ?", frozenQuestion.ID).Error; err != nil {
+	if err := db.First(&frozenOption, "version_question_id = ? AND source_option_id = ?", frozenQuestion.ID, option.ID).Error; err != nil {
 		t.Fatalf("load frozen option: %v", err)
 	}
 	if frozenOption.Text != "Original option" {
 		t.Fatalf("expected original option text, got %q", frozenOption.Text)
 	}
+	var frozenOptions []VersionOption
+	if err := db.Where("version_question_id = ?", frozenQuestion.ID).Order("position ASC").Find(&frozenOptions).Error; err != nil {
+		t.Fatalf("load ordered frozen options: %v", err)
+	}
+	if len(frozenOptions) != 2 || frozenOptions[0].SourceOptionID != option.ID ||
+		frozenOptions[1].SourceOptionID != secondOption.ID || frozenOptions[0].Position != 1 || frozenOptions[1].Position != 2 {
+		t.Fatalf("snapshot should preserve option ordering: %#v", frozenOptions)
+	}
 	activities, err := NewService(repo, db).ListActivities(user.ID, "Aluno", classroom.ID)
 	if err != nil {
 		t.Fatalf("list activities for participant: %v", err)
 	}
-	if len(activities) != 1 || len(activities[0].Questions) != 1 || activities[0].Questions[0].Statement != "Original question" {
+	if len(activities) != 1 || len(activities[0].Questions) != 2 ||
+		activities[0].Questions[0].Statement != "Question first in the list" ||
+		activities[0].Questions[1].Statement != "Original question" ||
+		len(activities[0].Questions[1].Options) != 2 ||
+		activities[0].Questions[1].Options[0].Text != "Original option" ||
+		activities[0].DeadlineAt == nil || !activities[0].DeadlineAt.Equal(deadline) {
 		t.Fatalf("expected listed activity to use the frozen question, got %#v", activities)
 	}
 	if _, err := repo.GetSubmissionContext(activity.ID, user.ID+100); !errors.Is(err, ErrNotActiveParticipant) {
@@ -793,7 +875,7 @@ func TestCreateActivityRollsBackWhenListCannotBeSnapshotted(t *testing.T) {
 		t.Fatalf("create question set: %v", err)
 	}
 
-	_, err := NewRepository(db).CreateActivity(classroom.ID, questionSet.ID, user.ID, "Empty activity", false)
+	_, err := NewRepository(db).CreateActivity(classroom.ID, questionSet.ID, user.ID, "Empty activity", nil, false)
 	if !errors.Is(err, ErrQuestionSetEmpty) {
 		t.Fatalf("expected empty question set error, got %v", err)
 	}

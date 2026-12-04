@@ -454,7 +454,7 @@ func (h *Handler) RemoveCollaborator(w http.ResponseWriter, r *http.Request) {
 // @Accept json
 // @Produce json
 // @Param id path int true "Classroom ID"
-// @Param activity body CreateActivityRequest true "Activity title and question set"
+// @Param activity body CreateActivityRequest true "Activity title, question set, and optional deadline_at"
 // @Success 201 {object} ActivityResponse
 // @Failure 400 {object} apiresp.ErrorResponse "Invalid JSON body, classroom ID, title, or question set ID"
 // @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
@@ -477,7 +477,7 @@ func (h *Handler) CreateActivity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	response, err := h.service.CreateActivity(userID, role, classroomID, request.QuestionSetID, request.Title)
+	response, err := h.service.CreateActivity(userID, role, classroomID, request.QuestionSetID, request.Title, request.DeadlineAt)
 	if err != nil {
 		writeDomainError(w, err)
 		return

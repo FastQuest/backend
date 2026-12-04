@@ -39,6 +39,18 @@ type invitationHandlerServiceStub struct {
 	acceptedToken string
 }
 
+type activityCreateHandlerServiceStub struct {
+	Service
+	deadlineAt *time.Time
+}
+
+func (s *activityCreateHandlerServiceStub) CreateActivity(_ uint, _ string, classroomID, questionSetID uint, title string, deadlineAt *time.Time) (ActivityResponse, error) {
+	s.deadlineAt = deadlineAt
+	return ActivityResponse{
+		ClassroomID: classroomID, QuestionSetID: questionSetID, Title: title, DeadlineAt: deadlineAt,
+	}, nil
+}
+
 func (s *invitationHandlerServiceStub) CreateInvitation(_ uint, _ string, classroomID uint, userID *uint, email string) (InvitationResponse, error) {
 	s.createdUserID = userID
 	s.createdEmail = email
@@ -98,6 +110,49 @@ func TestListParticipantsIncludeNameQueryOption(t *testing.T) {
 			}
 			if len(response) != 1 || response[0].Name != testCase.wantName || response[0].Email != testCase.wantEmailValue {
 				t.Fatalf("unexpected participant response: %#v", response)
+			}
+		})
+	}
+}
+
+func TestCreateActivityAcceptsOptionalDeadline(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		body         string
+		wantDeadline string
+	}{
+		{
+			name:         "with deadline",
+			body:         `{"title":"Quiz","question_set_id":5,"deadline_at":"2026-12-10T23:59:00-03:00"}`,
+			wantDeadline: "2026-12-10T23:59:00-03:00",
+		},
+		{name: "without deadline", body: `{"title":"Quiz","question_set_id":5}`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			service := &activityCreateHandlerServiceStub{}
+			handler := NewHandler(service)
+			ctx := appcontext.WithUserID(context.Background(), 1)
+			ctx = appcontext.WithRole(ctx, "Professor")
+			request := httptest.NewRequest(http.MethodPost, "/classrooms/8/activities", strings.NewReader(testCase.body)).WithContext(ctx)
+			request = mux.SetURLVars(request, map[string]string{"id": "8"})
+			recorder := httptest.NewRecorder()
+
+			handler.CreateActivity(recorder, request)
+			if recorder.Code != http.StatusCreated {
+				t.Fatalf("expected status 201, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if testCase.wantDeadline == "" {
+				if service.deadlineAt != nil {
+					t.Fatalf("expected no deadline, got %v", service.deadlineAt)
+				}
+				return
+			}
+			expectedDeadline, err := time.Parse(time.RFC3339, testCase.wantDeadline)
+			if err != nil {
+				t.Fatalf("parse expected deadline: %v", err)
+			}
+			if service.deadlineAt == nil || !service.deadlineAt.Equal(expectedDeadline) {
+				t.Fatalf("expected deadline %v, got %v", expectedDeadline, service.deadlineAt)
 			}
 		})
 	}
