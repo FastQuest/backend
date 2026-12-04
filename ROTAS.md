@@ -63,9 +63,11 @@ Esta seção lista todas as rotas registradas pelo servidor. As rotas marcadas c
 | `POST` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Adiciona um usuário como participante da turma. |
 | `GET` | `/classrooms/{id}/participants` | Responsável/colaborador/Admin | Lista participantes e status; `?include=name,email` inclui nome e e-mail. |
 | `DELETE` | `/classrooms/{id}/participants/{userID}` | Responsável/colaborador/Admin | Remove logicamente o participante, revogando acesso sem apagar seu histórico. |
-| `POST` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Cria convite para participante; expira em sete dias. |
+| `POST` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Cria link individual de convite com validade de sete dias; aceita `email` opcional ou `user_id` legado. |
+| `GET` | `/classrooms/{id}/invitations` | Responsável/colaborador/Admin | Lista convites com status (`pending`, `accepted`, `revoked` ou `expired`). |
 | `DELETE` | `/classrooms/{id}/invitations/{invitationID}` | Responsável/colaborador/Admin | Revoga convite pendente. |
-| `POST` | `/classroom-invitations/{id}/accept` | Usuário convidado | Aceita convite válido e cria participação ativa. |
+| `GET` | `/classroom-invitations/{token}` | Público | Exibe a turma associada a um link válido, sem expor o e-mail do destinatário. |
+| `POST` | `/classroom-invitations/{token}/accept` | Usuário autenticado | Aceita convite válido e cria/reativa a participação; IDs numéricos antigos continuam aceitos. |
 | `POST` | `/classrooms/{id}/collaborators` | Responsável/Admin | Concede a um usuário acesso de gestão à turma. |
 | `GET` | `/classrooms/{id}/collaborators` | Responsável/colaborador/Admin | Lista colaboradores ativos. |
 | `DELETE` | `/classrooms/{id}/collaborators/{userID}` | Responsável/Admin | Revoga o acesso de um colaborador. |
@@ -85,7 +87,13 @@ Turmas são privadas por padrão; somente o responsável, colaboradores ativos, 
 
 A remoção de participante altera o vínculo para `inactive`, sem excluir o participante nem suas submissões/respostas históricas. O vínculo inativo perde acesso à turma e às atividades, e só pode voltar a acessar após ser adicionado novamente. Não há transferência de responsabilidade no MVP.
 
-Convites são associados a um usuário, expiram após sete dias e só podem ser aceitos pelo usuário destinatário. Convites expirados ou revogados retornam `410 Gone`; cada convite só pode ser aceito uma vez. Encerrar uma atividade impede novas submissões, mas preserva a atividade e seus resultados para consulta histórica.
+Convites expiram após sete dias e são de uso único. `POST /classrooms/{id}/invitations` pode receber `{"email":"aluno@sempreceub.com"}` para restringir o aceite a uma conta com esse e-mail, `{"user_id":123}` para manter o fluxo legado associado a uma conta, ou `{}` para gerar um link genérico individual. A resposta de criação contém o `token` em texto puro uma única vez; o banco guarda somente o hash. O frontend deve montar e compartilhar o link (ou enviá-lo por e-mail); o backend não envia e-mails.
+
+Antes do login/cadastro, o frontend pode consultar `GET /classroom-invitations/{token}` para exibir `classroom_name`. Depois do login ou cadastro, deve chamar `POST /classroom-invitations/{token}/accept` com o JWT. Convites direcionados a e-mail só podem ser aceitos por uma conta com o mesmo endereço; link genérico pode ser aceito por qualquer conta autenticada. O vínculo de participante é independente do domínio do e-mail e não altera o papel global da conta. Convites expirados ou revogados retornam `410 Gone`; convites já aceitos retornam `409 Conflict`.
+
+O cadastro continua sujeito à política global de domínio: `POST /api/auth/register` responde `422 ROLE_DOMAIN_NOT_ALLOWED` quando o endereço não é permitido. O frontend deve mostrar esse erro e não tentar aceitar o convite sem uma conta autenticada; a tentativa de cadastro não cria usuário nem vínculo de participante. Uma conta existente pode aceitar um convite independentemente do domínio, desde que corresponda ao e-mail vinculado quando houver.
+
+Encerrar uma atividade impede novas submissões, mas preserva a atividade e seus resultados para consulta histórica.
 
 ### Documentação
 
