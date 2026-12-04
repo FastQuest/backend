@@ -30,7 +30,7 @@ setup: check-go
 
 db-up: check-env
 	@echo "Rodando migrações..."
-	$(GOOSE) up
+	@set -a && . ./.env && set +a && $(GOOSE) up
 
 run: check-go check-env check-jwt
 	@if [ ! -d "docs" ]; then \
