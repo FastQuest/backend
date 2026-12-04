@@ -86,6 +86,7 @@ func registerPaths(r *mux.Router, db *gorm.DB) {
 
 	answerService := answer.NewService(answer.NewRepository(db))
 	classroomService := classroom.NewService(classroom.NewRepository(db), db)
+	classroom.RegisterPublicRoutes(r, classroomService)
 	classroom.RegisterRoutes(protectedRouter, classroomService)
 	submissionService := submission.NewService(submission.NewRepository(db), questionOptionService, questionSetService, classroomService)
 	submission.RegisterRoutes(protectedRouter, submissionService)

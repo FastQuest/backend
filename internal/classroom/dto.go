@@ -11,7 +11,8 @@ type AddParticipantRequest struct {
 }
 
 type CreateInvitationRequest struct {
-	UserID uint `json:"user_id"`
+	UserID *uint  `json:"user_id,omitempty"`
+	Email  string `json:"email,omitempty"`
 }
 
 type UpdateActivityStatusRequest struct {
@@ -51,9 +52,20 @@ type ParticipantResponse struct {
 type InvitationResponse struct {
 	ID          uint      `json:"id"`
 	ClassroomID uint      `json:"classroom_id"`
-	UserID      uint      `json:"user_id"`
+	UserID      *uint     `json:"user_id,omitempty"`
+	Email       string    `json:"email,omitempty"`
+	Token       string    `json:"token,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	CreatedAt   time.Time `json:"created_at"`
+	Status      string    `json:"status"`
+}
+
+type InvitationPreviewResponse struct {
+	ID            uint      `json:"id"`
+	ClassroomID   uint      `json:"classroom_id"`
+	ClassroomName string    `json:"classroom_name"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	Status        string    `json:"status"`
 }
 
 type CollaboratorResponse struct {

@@ -122,18 +122,54 @@ func (r *gormRepository) CreateInvitation(invitation *Invitation) error {
 	})
 }
 
+func (r *gormRepository) ListInvitations(classroomID uint) ([]Invitation, error) {
+	var invitations []Invitation
+	err := r.db.Where("classroom_id = ?", classroomID).
+		Order("created_at DESC").Find(&invitations).Error
+	return invitations, err
+}
+
+func (r *gormRepository) FindInvitationByTokenHash(tokenHash string) (*Invitation, *Classroom, error) {
+	var invitation Invitation
+	if err := r.db.Where("token_hash = ?", tokenHash).First(&invitation).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrInvitationNotFound
+		}
+		return nil, nil, err
+	}
+	var classroom Classroom
+	if err := r.db.First(&classroom, invitation.ClassroomID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, err
+	}
+	return &invitation, &classroom, nil
+}
+
 func (r *gormRepository) AcceptInvitation(invitationID, userID uint, now time.Time) (*Participant, error) {
+	return r.acceptInvitation(invitationID, "", userID, now)
+}
+
+func (r *gormRepository) AcceptInvitationByTokenHash(tokenHash string, userID uint, now time.Time) (*Participant, error) {
+	return r.acceptInvitation(0, tokenHash, userID, now)
+}
+
+func (r *gormRepository) acceptInvitation(invitationID uint, tokenHash string, userID uint, now time.Time) (*Participant, error) {
 	var participant Participant
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var invitation Invitation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&invitation, invitationID).Error; err != nil {
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		if tokenHash != "" {
+			query = query.Where("token_hash = ?", tokenHash)
+		} else {
+			query = query.Where("id = ?", invitationID)
+		}
+		if err := query.First(&invitation).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInvitationNotFound
 			}
 			return err
-		}
-		if invitation.UserID != userID {
-			return ErrForbidden
 		}
 		if invitation.RevokedAt != nil {
 			return ErrInvitationRevoked
@@ -143,6 +179,19 @@ func (r *gormRepository) AcceptInvitation(invitationID, userID uint, now time.Ti
 		}
 		if !invitation.ExpiresAt.After(now) {
 			return ErrInvitationExpired
+		}
+		if invitation.UserID != nil && *invitation.UserID != userID {
+			return ErrForbidden
+		}
+		if invitation.Email != nil {
+			var accountEmail string
+			result := tx.Table("users").Select("email").Where("id = ?", userID).Scan(&accountEmail)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 || !strings.EqualFold(strings.TrimSpace(accountEmail), strings.TrimSpace(*invitation.Email)) {
+				return ErrInvitationEmailMismatch
+			}
 		}
 		var classroom Classroom
 		if err := tx.First(&classroom, invitation.ClassroomID).Error; err != nil {

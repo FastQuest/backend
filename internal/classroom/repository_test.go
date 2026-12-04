@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	tokensec "flashquest/pkg/security/token"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -123,6 +124,7 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 		"../../migrations/20261206143000_classroom_collaborators.sql",
 		"../../migrations/20261206143200_classroom_invitations.sql",
 		"../../migrations/20261207100000_classroom_private_by_default.sql",
+		"../../migrations/20261207110000_classroom_invitation_links.sql",
 	} {
 		migration, err := os.ReadFile(path)
 		if err != nil {
@@ -140,6 +142,12 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 		for _, statement := range strings.Split(sql.String(), ";") {
 			statement = strings.TrimSpace(statement)
 			if statement == "" {
+				continue
+			}
+			if strings.Contains(statement, "ALTER COLUMN user_id DROP NOT NULL") {
+				if err := makeInvitationRecipientNullableSQLite(db); err != nil {
+					t.Fatalf("make invitation recipient optional in SQLite: %v", err)
+				}
 				continue
 			}
 			if err := db.Exec(statement).Error; err != nil {
@@ -160,7 +168,8 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 	if err := db.Create(&classroom).Error; err != nil {
 		t.Fatalf("create classroom: %v", err)
 	}
-	invitation := Invitation{ID: 9, ClassroomID: classroom.ID, UserID: runtimeUser.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	targetUserID := runtimeUser.ID
+	invitation := Invitation{ID: 9, ClassroomID: classroom.ID, UserID: &targetUserID, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := NewRepository(db).CreateInvitation(&invitation); err != nil {
 		t.Fatalf("persist invitation using migrated schema: %v", err)
 	}
@@ -171,6 +180,15 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 	if count != 1 {
 		t.Fatal("expected invitation to persist using migrated schema")
 	}
+	inviteEmail := "student@sempreceub.com"
+	linkTokenHash := tokensec.Hash("migration-link-token")
+	linkInvitation := Invitation{
+		ClassroomID: classroom.ID, Email: &inviteEmail, TokenHash: &linkTokenHash,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := NewRepository(db).CreateInvitation(&linkInvitation); err != nil {
+		t.Fatalf("persist email-only invitation using migrated schema: %v", err)
+	}
 	var migratedClassroom Classroom
 	if err := db.First(&migratedClassroom, legacyClassroom.ID).Error; err != nil {
 		t.Fatalf("load legacy classroom after migration: %v", err)
@@ -178,6 +196,31 @@ func TestClassroomContextMigrationsCreateCollaborationAndInvitationTables(t *tes
 	if !migratedClassroom.IsPrivate {
 		t.Fatal("existing classrooms should be private after migration")
 	}
+}
+
+func makeInvitationRecipientNullableSQLite(db *gorm.DB) error {
+	statements := []string{
+		"ALTER TABLE classroom_invitation RENAME TO classroom_invitation_legacy",
+		`CREATE TABLE classroom_invitation (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			classroom_id INTEGER NOT NULL REFERENCES classroom(id) ON DELETE CASCADE,
+			user_id INTEGER REFERENCES users(id),
+			expires_at DATETIME NOT NULL,
+			accepted_at DATETIME,
+			revoked_at DATETIME,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`INSERT INTO classroom_invitation (id, classroom_id, user_id, expires_at, accepted_at, revoked_at, created_at)
+			SELECT id, classroom_id, user_id, expires_at, accepted_at, revoked_at, created_at
+			FROM classroom_invitation_legacy`,
+		"DROP TABLE classroom_invitation_legacy",
+	}
+	for _, statement := range statements {
+		if err := db.Exec(statement).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
@@ -195,7 +238,8 @@ func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
 
 	repository := NewRepository(db)
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	expired := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(-time.Second)}
+	invitationUserID := users[1].ID
+	expired := Invitation{ClassroomID: classroom.ID, UserID: &invitationUserID, ExpiresAt: now.Add(-time.Second)}
 	if err := repository.CreateInvitation(&expired); err != nil {
 		t.Fatalf("create expired invitation: %v", err)
 	}
@@ -203,7 +247,7 @@ func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
 		t.Fatalf("expected expired invitation rejection, got %v", err)
 	}
 
-	revoked := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(time.Hour)}
+	revoked := Invitation{ClassroomID: classroom.ID, UserID: &invitationUserID, ExpiresAt: now.Add(time.Hour)}
 	if err := repository.CreateInvitation(&revoked); err != nil {
 		t.Fatalf("create invitation to revoke: %v", err)
 	}
@@ -214,7 +258,7 @@ func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
 		t.Fatalf("expected revoked invitation rejection, got %v", err)
 	}
 
-	valid := Invitation{ClassroomID: classroom.ID, UserID: users[1].ID, ExpiresAt: now.Add(time.Hour)}
+	valid := Invitation{ClassroomID: classroom.ID, UserID: &invitationUserID, ExpiresAt: now.Add(time.Hour)}
 	if err := repository.CreateInvitation(&valid); err != nil {
 		t.Fatalf("create valid invitation: %v", err)
 	}
@@ -230,6 +274,202 @@ func TestInvitationAcceptRejectsExpiredRevokedAndWrongUser(t *testing.T) {
 	}
 	if _, err := repository.AcceptInvitation(valid.ID, users[1].ID, now); !errors.Is(err, ErrInvitationAccepted) {
 		t.Fatalf("expected accepted invitation to be single-use, got %v", err)
+	}
+}
+
+func TestInvitationLinkPreviewAndEmailBoundAcceptance(t *testing.T) {
+	db := openClassroomTestDB(t)
+	users := []testUser{
+		{Name: "Owner", Email: "owner@ceub.edu.br"},
+		{Name: "Wrong account", Email: "other@sempreceub.com"},
+		{Name: "Invited account", Email: "student@sempreceub.com"},
+	}
+	for i := range users {
+		if err := db.Create(&users[i]).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Invited class", CreatorID: users[0].ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	email := users[2].Email
+	rawToken := "invite-link-token"
+	tokenHash := tokensec.Hash(rawToken)
+	now := time.Now().UTC()
+	invitation := Invitation{
+		ClassroomID: classroom.ID, Email: &email, TokenHash: &tokenHash,
+		ExpiresAt: now.Add(time.Hour),
+	}
+	repository := NewRepository(db)
+	if err := repository.CreateInvitation(&invitation); err != nil {
+		t.Fatalf("create email invitation: %v", err)
+	}
+
+	service := NewService(repository, db)
+	preview, err := service.GetInvitationByToken(rawToken)
+	if err != nil {
+		t.Fatalf("preview invitation: %v", err)
+	}
+	if preview.ClassroomID != classroom.ID || preview.ClassroomName != classroom.Name ||
+		preview.Status != InvitationStatusPending {
+		t.Fatalf("unexpected invitation preview: %+v", preview)
+	}
+
+	if _, err := service.AcceptInvitationByToken(users[1].ID, rawToken); !errors.Is(err, ErrInvitationEmailMismatch) {
+		t.Fatalf("account with a different email should not accept: %v", err)
+	}
+	var participantCount int64
+	if err := db.Model(&Participant{}).Where("classroom_id = ?", classroom.ID).Count(&participantCount).Error; err != nil {
+		t.Fatalf("count participants after rejected acceptance: %v", err)
+	}
+	if participantCount != 0 {
+		t.Fatalf("email mismatch must not create membership, got %d participants", participantCount)
+	}
+
+	participant, err := service.AcceptInvitationByToken(users[2].ID, rawToken)
+	if err != nil {
+		t.Fatalf("invited account should accept: %v", err)
+	}
+	if participant.UserID != users[2].ID || participant.Status != StatusActive {
+		t.Fatalf("unexpected participant from accepted invitation: %+v", participant)
+	}
+	if _, err := service.GetInvitationByToken(rawToken); !errors.Is(err, ErrInvitationAccepted) {
+		t.Fatalf("accepted invitation should no longer preview as usable: %v", err)
+	}
+}
+
+func TestInvitationLinkCanBeAcceptedByExistingAccountWithoutEmailDomainRoleCheck(t *testing.T) {
+	db := openClassroomTestDB(t)
+	owner := testUser{Name: "Owner", Email: "owner@ceub.edu.br"}
+	existingAccount := testUser{Name: "Existing account", Email: "person@gmail.com"}
+	for _, user := range []*testUser{&owner, &existingAccount} {
+		if err := db.Create(user).Error; err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	classroom := Classroom{Name: "Link class", CreatorID: owner.ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	rawToken := "generic-invitation-token"
+	tokenHash := tokensec.Hash(rawToken)
+	invitation := Invitation{
+		ClassroomID: classroom.ID, TokenHash: &tokenHash, ExpiresAt: time.Now().Add(time.Hour),
+	}
+	repository := NewRepository(db)
+	if err := repository.CreateInvitation(&invitation); err != nil {
+		t.Fatalf("create generic link invitation: %v", err)
+	}
+	participant, err := NewService(repository, db).AcceptInvitationByToken(existingAccount.ID, rawToken)
+	if err != nil {
+		t.Fatalf("existing account should accept independently of email domain: %v", err)
+	}
+	if participant.UserID != existingAccount.ID || participant.Status != StatusActive {
+		t.Fatalf("unexpected participant from generic invite: %+v", participant)
+	}
+}
+
+func TestInvitationLinkRejectsRevokedAndExpiredTokens(t *testing.T) {
+	db := openClassroomTestDB(t)
+	owner := testUser{Name: "Owner"}
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	classroom := Classroom{Name: "Invite class", CreatorID: owner.ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	repository := NewRepository(db)
+	service := NewService(repository, db)
+	now := time.Now().UTC()
+
+	revokedToken := "revoked-invitation-token"
+	revokedHash := tokensec.Hash(revokedToken)
+	revoked := Invitation{
+		ClassroomID: classroom.ID, TokenHash: &revokedHash, ExpiresAt: now.Add(time.Hour),
+	}
+	if err := repository.CreateInvitation(&revoked); err != nil {
+		t.Fatalf("create revocable invitation: %v", err)
+	}
+	if err := service.RevokeInvitation(owner.ID, "Professor", classroom.ID, revoked.ID); err != nil {
+		t.Fatalf("revoke invitation: %v", err)
+	}
+	if _, err := service.GetInvitationByToken(revokedToken); !errors.Is(err, ErrInvitationRevoked) {
+		t.Fatalf("revoked link should not preview: %v", err)
+	}
+	if _, err := service.AcceptInvitationByToken(owner.ID, revokedToken); !errors.Is(err, ErrInvitationRevoked) {
+		t.Fatalf("revoked link should not be accepted: %v", err)
+	}
+
+	expiredToken := "expired-invitation-token"
+	expiredHash := tokensec.Hash(expiredToken)
+	expired := Invitation{
+		ClassroomID: classroom.ID, TokenHash: &expiredHash, ExpiresAt: now.Add(-time.Second),
+	}
+	if err := repository.CreateInvitation(&expired); err != nil {
+		t.Fatalf("create expired invitation: %v", err)
+	}
+	if _, err := service.GetInvitationByToken(expiredToken); !errors.Is(err, ErrInvitationExpired) {
+		t.Fatalf("expired link should not preview: %v", err)
+	}
+	if _, err := service.AcceptInvitationByToken(owner.ID, expiredToken); !errors.Is(err, ErrInvitationExpired) {
+		t.Fatalf("expired link should not be accepted: %v", err)
+	}
+}
+
+func TestCreateInvitationReturnsSingleUseTokenAndListStatus(t *testing.T) {
+	db := openClassroomTestDB(t)
+	owner := testUser{Name: "Owner"}
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	classroom := Classroom{Name: "Private class", CreatorID: owner.ID, Status: StatusActive}
+	if err := db.Create(&classroom).Error; err != nil {
+		t.Fatalf("create classroom: %v", err)
+	}
+	service := NewService(NewRepository(db), db)
+	created, err := service.CreateInvitation(owner.ID, "Professor", classroom.ID, nil, "  STUDENT@SEMPRECEUB.COM ")
+	if err != nil {
+		t.Fatalf("create email invitation: %v", err)
+	}
+	if created.Token == "" || created.Email != "student@sempreceub.com" ||
+		created.Status != InvitationStatusPending || created.UserID != nil {
+		t.Fatalf("unexpected invitation response: %+v", created)
+	}
+	var stored Invitation
+	if err := db.First(&stored, created.ID).Error; err != nil {
+		t.Fatalf("load stored invitation: %v", err)
+	}
+	if stored.TokenHash == nil || tokensec.VerifyHash(created.Token, *stored.TokenHash) == false {
+		t.Fatal("expected only the invitation token hash to be stored")
+	}
+	if *stored.TokenHash == created.Token {
+		t.Fatal("raw invitation token must not be stored")
+	}
+
+	genericLink, err := service.CreateInvitation(owner.ID, "Professor", classroom.ID, nil, "")
+	if err != nil {
+		t.Fatalf("create generic link invitation: %v", err)
+	}
+	if genericLink.Token == "" || genericLink.Email != "" || genericLink.Status != InvitationStatusPending {
+		t.Fatalf("unexpected generic invitation response: %+v", genericLink)
+	}
+
+	listed, err := service.ListInvitations(owner.ID, "Professor", classroom.ID)
+	if err != nil {
+		t.Fatalf("list invitations: %v", err)
+	}
+	if len(listed) != 2 || listed[0].Status != InvitationStatusPending || listed[0].Token != "" {
+		t.Fatalf("invitation list must report status without re-exposing token: %#v", listed)
+	}
+
+	invitedUserID := uint(55)
+	if _, err := service.CreateInvitation(owner.ID, "Professor", classroom.ID, &invitedUserID, "student@sempreceub.com"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("recipient user ID and email must not be combined: %v", err)
+	}
+	if _, err := service.CreateInvitation(owner.ID, "Professor", classroom.ID, nil, "not-an-email"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid recipient email should be rejected: %v", err)
 	}
 }
 
@@ -258,8 +498,9 @@ func TestCollaboratorCanManageClassroomAndOwnerControlsCollaborators(t *testing.
 	if err != nil || len(participants) != 1 {
 		t.Fatalf("collaborator lists participants: participants=%v err=%v", participants, err)
 	}
-	invitation, err := service.CreateInvitation(users[1].ID, "Aluno", classroom.ID, users[3].ID)
-	if err != nil || invitation.UserID != users[3].ID {
+	invitedUserID := users[3].ID
+	invitation, err := service.CreateInvitation(users[1].ID, "Aluno", classroom.ID, &invitedUserID, "")
+	if err != nil || invitation.UserID == nil || *invitation.UserID != users[3].ID || invitation.Token == "" {
 		t.Fatalf("collaborator should invite participants: invitation=%+v err=%v", invitation, err)
 	}
 	if err := service.RemoveParticipant(users[1].ID, "Aluno", classroom.ID, users[2].ID); err != nil {

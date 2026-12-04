@@ -132,7 +132,13 @@ func TestRegisterReturnsDuplicatedEmail(t *testing.T) {
 }
 
 func TestRegisterReturnsRoleDomainNotAllowed(t *testing.T) {
-	service := NewService(&stubRepository{}, "key")
+	createdUser := false
+	service := NewService(&stubRepository{
+		createUserWithRoleFn: func(*Credentials, string) error {
+			createdUser = true
+			return nil
+		},
+	}, "key")
 
 	_, err := service.Register(RegisterRequest{
 		Name:     "User",
@@ -141,6 +147,9 @@ func TestRegisterReturnsRoleDomainNotAllowed(t *testing.T) {
 	})
 	if !errors.Is(err, ErrRoleDomainNotAllowed) {
 		t.Fatalf("expected ErrRoleDomainNotAllowed, got %v", err)
+	}
+	if createdUser {
+		t.Fatal("registration blocked by email policy must not create an account")
 	}
 }
 

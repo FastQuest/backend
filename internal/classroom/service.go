@@ -2,9 +2,11 @@ package classroom
 
 import (
 	"errors"
+	"net/mail"
 	"strings"
 	"time"
 
+	tokensec "flashquest/pkg/security/token"
 	"gorm.io/gorm"
 )
 
@@ -109,23 +111,80 @@ func (s *service) ListParticipants(actorID uint, role string, classroomID uint, 
 	return responses, nil
 }
 
-func (s *service) CreateInvitation(actorID uint, role string, classroomID, userID uint) (InvitationResponse, error) {
-	if classroomID == 0 || userID == 0 {
+func (s *service) CreateInvitation(actorID uint, role string, classroomID uint, userID *uint, email string) (InvitationResponse, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if classroomID == 0 || (userID != nil && *userID == 0) || (userID != nil && email != "") {
 		return InvitationResponse{}, ErrInvalidRequest
 	}
+	if email != "" {
+		address, err := mail.ParseAddress(email)
+		if err != nil || address.Address != email {
+			return InvitationResponse{}, ErrInvalidRequest
+		}
+	}
 	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return InvitationResponse{}, err
+	}
+	token, tokenHash, err := tokensec.GenerateAndHash()
+	if err != nil {
 		return InvitationResponse{}, err
 	}
 	now := time.Now().UTC()
 	invitation := Invitation{
 		ClassroomID: classroomID,
 		UserID:      userID,
+		TokenHash:   &tokenHash,
 		ExpiresAt:   now.Add(7 * 24 * time.Hour),
+	}
+	if email != "" {
+		invitation.Email = &email
 	}
 	if err := s.repository.CreateInvitation(&invitation); err != nil {
 		return InvitationResponse{}, err
 	}
-	return invitationResponse(invitation), nil
+	return invitationResponse(invitation, token, now), nil
+}
+
+func (s *service) ListInvitations(actorID uint, role string, classroomID uint) ([]InvitationResponse, error) {
+	if err := s.authorizeManager(actorID, role, classroomID); err != nil {
+		return nil, err
+	}
+	invitations, err := s.repository.ListInvitations(classroomID)
+	if err != nil {
+		return nil, err
+	}
+	responses := make([]InvitationResponse, len(invitations))
+	now := time.Now().UTC()
+	for i, invitation := range invitations {
+		responses[i] = invitationResponse(invitation, "", now)
+	}
+	return responses, nil
+}
+
+func (s *service) GetInvitationByToken(token string) (InvitationPreviewResponse, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return InvitationPreviewResponse{}, ErrInvitationNotFound
+	}
+	invitation, classroom, err := s.repository.FindInvitationByTokenHash(tokensec.Hash(token))
+	if err != nil {
+		return InvitationPreviewResponse{}, err
+	}
+	switch invitationStatus(*invitation, time.Now().UTC()) {
+	case InvitationStatusExpired:
+		return InvitationPreviewResponse{}, ErrInvitationExpired
+	case InvitationStatusRevoked:
+		return InvitationPreviewResponse{}, ErrInvitationRevoked
+	case InvitationStatusAccepted:
+		return InvitationPreviewResponse{}, ErrInvitationAccepted
+	}
+	if classroom.Status != StatusActive {
+		return InvitationPreviewResponse{}, ErrInactiveClassroom
+	}
+	return InvitationPreviewResponse{
+		ID: invitation.ID, ClassroomID: classroom.ID, ClassroomName: classroom.Name,
+		ExpiresAt: invitation.ExpiresAt, Status: InvitationStatusPending,
+	}, nil
 }
 
 func (s *service) AcceptInvitation(userID, invitationID uint) (ParticipantResponse, error) {
@@ -133,6 +192,18 @@ func (s *service) AcceptInvitation(userID, invitationID uint) (ParticipantRespon
 		return ParticipantResponse{}, ErrInvalidRequest
 	}
 	participant, err := s.repository.AcceptInvitation(invitationID, userID, time.Now().UTC())
+	if err != nil {
+		return ParticipantResponse{}, err
+	}
+	return participantResponse(*participant), nil
+}
+
+func (s *service) AcceptInvitationByToken(userID uint, token string) (ParticipantResponse, error) {
+	token = strings.TrimSpace(token)
+	if userID == 0 || token == "" {
+		return ParticipantResponse{}, ErrInvalidRequest
+	}
+	participant, err := s.repository.AcceptInvitationByTokenHash(tokensec.Hash(token), userID, time.Now().UTC())
 	if err != nil {
 		return ParticipantResponse{}, err
 	}
@@ -302,10 +373,36 @@ func collaboratorResponse(item Collaborator) CollaboratorResponse {
 	return CollaboratorResponse{UserID: item.UserID, Status: item.Status, CreatedAt: item.CreatedAt}
 }
 
-func invitationResponse(item Invitation) InvitationResponse {
-	return InvitationResponse{
+func invitationResponse(item Invitation, token string, now time.Time) InvitationResponse {
+	response := InvitationResponse{
 		ID: item.ID, ClassroomID: item.ClassroomID, UserID: item.UserID,
 		ExpiresAt: item.ExpiresAt, CreatedAt: item.CreatedAt,
+		Status: invitationStatus(item, now),
+		Token:  token,
+	}
+	if item.Email != nil {
+		response.Email = *item.Email
+	}
+	return response
+}
+
+const (
+	InvitationStatusPending  = "pending"
+	InvitationStatusAccepted = "accepted"
+	InvitationStatusRevoked  = "revoked"
+	InvitationStatusExpired  = "expired"
+)
+
+func invitationStatus(item Invitation, now time.Time) string {
+	switch {
+	case item.RevokedAt != nil:
+		return InvitationStatusRevoked
+	case item.AcceptedAt != nil:
+		return InvitationStatusAccepted
+	case !item.ExpiresAt.After(now):
+		return InvitationStatusExpired
+	default:
+		return InvitationStatusPending
 	}
 }
 

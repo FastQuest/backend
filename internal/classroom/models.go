@@ -40,9 +40,11 @@ type ParticipantWithDetails struct {
 }
 
 type Invitation struct {
-	ID          uint      `gorm:"primaryKey"`
-	ClassroomID uint      `gorm:"not null"`
-	UserID      uint      `gorm:"not null"`
+	ID          uint `gorm:"primaryKey"`
+	ClassroomID uint `gorm:"not null"`
+	UserID      *uint
+	Email       *string
+	TokenHash   *string   `gorm:"uniqueIndex"`
 	ExpiresAt   time.Time `gorm:"not null"`
 	AcceptedAt  *time.Time
 	RevokedAt   *time.Time

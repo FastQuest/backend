@@ -11,12 +11,18 @@ func RegisterRoutes(router *mux.Router, service Service) {
 	router.HandleFunc("/classrooms/{id}/participants", handler.ListParticipants).Methods("GET")
 	router.HandleFunc("/classrooms/{id}/participants/{userID}", handler.RemoveParticipant).Methods("DELETE")
 	router.HandleFunc("/classrooms/{id}/invitations", handler.CreateInvitation).Methods("POST")
+	router.HandleFunc("/classrooms/{id}/invitations", handler.ListInvitations).Methods("GET")
 	router.HandleFunc("/classrooms/{id}/invitations/{invitationID}", handler.RevokeInvitation).Methods("DELETE")
-	router.HandleFunc("/classroom-invitations/{id}/accept", handler.AcceptInvitation).Methods("POST")
+	router.HandleFunc("/classroom-invitations/{token}/accept", handler.AcceptInvitation).Methods("POST")
 	router.HandleFunc("/classrooms/{id}/collaborators", handler.AddCollaborator).Methods("POST")
 	router.HandleFunc("/classrooms/{id}/collaborators", handler.ListCollaborators).Methods("GET")
 	router.HandleFunc("/classrooms/{id}/collaborators/{userID}", handler.RemoveCollaborator).Methods("DELETE")
 	router.HandleFunc("/classrooms/{id}/activities", handler.CreateActivity).Methods("POST")
 	router.HandleFunc("/classrooms/{id}/activities", handler.ListActivities).Methods("GET")
 	router.HandleFunc("/classrooms/{id}/activities/{activityID}/status", handler.UpdateActivityStatus).Methods("PUT")
+}
+
+func RegisterPublicRoutes(router *mux.Router, service Service) {
+	handler := NewHandler(service)
+	router.HandleFunc("/classroom-invitations/{token}", handler.GetInvitationPreview).Methods("GET")
 }

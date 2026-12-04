@@ -23,6 +23,7 @@ func TestRoutesWiring(t *testing.T) {
 		{"register invalid payload", "POST", "/api/auth/register", "not-json", 400},
 		{"register invalid email", "POST", "/api/auth/register", `{"name":"a","email":"nope","password":"password123"}`, 400},
 		{"register bad domain", "POST", "/api/auth/register", `{"name":"a","email":"a@gmail.com","password":"password123"}`, 422},
+		{"register bad domain explains policy", "POST", "/api/auth/register", `{"name":"a","email":"a@gmail.com","password":"password123"}`, 422},
 		{"login invalid payload", "POST", "/api/auth/login", "not-json", 400},
 		{"login missing password", "POST", "/api/auth/login", `{"email":"a@ceub.edu.br","password":""}`, 400},
 		{"users me unauthenticated", "GET", "/users/me", "", 401},
@@ -46,6 +47,9 @@ func TestRoutesWiring(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("%s %s: expected %d, got %d body=%s", tc.method, tc.path, tc.want, rec.Code, rec.Body.String())
 			}
+			if tc.name == "register bad domain explains policy" && !strings.Contains(rec.Body.String(), "ROLE_DOMAIN_NOT_ALLOWED") {
+				t.Fatalf("expected clear email-domain error response, got %s", rec.Body.String())
+			}
 		})
 	}
 
@@ -53,6 +57,18 @@ func TestRoutesWiring(t *testing.T) {
 		var m mux.RouteMatch
 		if !r.Match(httptest.NewRequest(http.MethodGet, path, nil), &m) {
 			t.Fatalf("expected %s route to be registered", path)
+		}
+	}
+
+	invitationRoutes := []struct{ method, path string }{
+		{http.MethodGet, "/classroom-invitations/test-token"},
+		{http.MethodPost, "/classroom-invitations/test-token/accept"},
+		{http.MethodGet, "/classrooms/1/invitations"},
+	}
+	for _, route := range invitationRoutes {
+		var m mux.RouteMatch
+		if !r.Match(httptest.NewRequest(route.method, route.path, nil), &m) {
+			t.Fatalf("expected %s %s route to be registered", route.method, route.path)
 		}
 	}
 

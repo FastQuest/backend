@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"flashquest/internal/appcontext"
 	"github.com/gorilla/mux"
@@ -28,6 +30,34 @@ func (s *participantListServiceStub) ListParticipants(_ uint, _ string, _ uint, 
 		response.Email = "ana@example.com"
 	}
 	return []ParticipantResponse{response}, nil
+}
+
+type invitationHandlerServiceStub struct {
+	Service
+	createdUserID *uint
+	createdEmail  string
+	acceptedToken string
+}
+
+func (s *invitationHandlerServiceStub) CreateInvitation(_ uint, _ string, classroomID uint, userID *uint, email string) (InvitationResponse, error) {
+	s.createdUserID = userID
+	s.createdEmail = email
+	return InvitationResponse{
+		ID: 19, ClassroomID: classroomID, Email: email, Token: "opaque-token",
+		Status: InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour),
+	}, nil
+}
+
+func (s *invitationHandlerServiceStub) GetInvitationByToken(token string) (InvitationPreviewResponse, error) {
+	return InvitationPreviewResponse{
+		ID: 19, ClassroomID: 8, ClassroomName: "Biology",
+		ExpiresAt: time.Now().Add(time.Hour), Status: InvitationStatusPending,
+	}, nil
+}
+
+func (s *invitationHandlerServiceStub) AcceptInvitationByToken(userID uint, token string) (ParticipantResponse, error) {
+	s.acceptedToken = token
+	return ParticipantResponse{UserID: userID, Status: StatusActive}, nil
 }
 
 func TestListParticipantsIncludeNameQueryOption(t *testing.T) {
@@ -70,5 +100,54 @@ func TestListParticipantsIncludeNameQueryOption(t *testing.T) {
 				t.Fatalf("unexpected participant response: %#v", response)
 			}
 		})
+	}
+}
+
+func TestInvitationLinkHandlersCreatePreviewAndAccept(t *testing.T) {
+	service := &invitationHandlerServiceStub{}
+	handler := NewHandler(service)
+
+	createContext := appcontext.WithUserID(context.Background(), 1)
+	createContext = appcontext.WithRole(createContext, "Professor")
+	createRequest := httptest.NewRequest(http.MethodPost, "/classrooms/8/invitations", strings.NewReader(`{"email":"new@sempreceub.com"}`)).WithContext(createContext)
+	createRequest = mux.SetURLVars(createRequest, map[string]string{"id": "8"})
+	createRecorder := httptest.NewRecorder()
+	handler.CreateInvitation(createRecorder, createRequest)
+	if createRecorder.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", createRecorder.Code, createRecorder.Body.String())
+	}
+	if service.createdUserID != nil || service.createdEmail != "new@sempreceub.com" {
+		t.Fatalf("unexpected invitation recipient forwarded to service: user=%v email=%q", service.createdUserID, service.createdEmail)
+	}
+	var created InvitationResponse
+	if err := json.Unmarshal(createRecorder.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created invitation: %v", err)
+	}
+	if created.Token != "opaque-token" || created.Status != InvitationStatusPending {
+		t.Fatalf("unexpected create response: %+v", created)
+	}
+
+	previewRequest := httptest.NewRequest(http.MethodGet, "/classroom-invitations/opaque-token", nil)
+	previewRequest = mux.SetURLVars(previewRequest, map[string]string{"token": "opaque-token"})
+	previewRecorder := httptest.NewRecorder()
+	handler.GetInvitationPreview(previewRecorder, previewRequest)
+	if previewRecorder.Code != http.StatusOK {
+		t.Fatalf("expected public preview 200, got %d: %s", previewRecorder.Code, previewRecorder.Body.String())
+	}
+	var preview InvitationPreviewResponse
+	if err := json.Unmarshal(previewRecorder.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("decode invitation preview: %v", err)
+	}
+	if preview.ClassroomName != "Biology" || preview.Status != InvitationStatusPending {
+		t.Fatalf("unexpected invitation preview: %+v", preview)
+	}
+
+	acceptContext := appcontext.WithUserID(context.Background(), 44)
+	acceptRequest := httptest.NewRequest(http.MethodPost, "/classroom-invitations/opaque-token/accept", nil).WithContext(acceptContext)
+	acceptRequest = mux.SetURLVars(acceptRequest, map[string]string{"token": "opaque-token"})
+	acceptRecorder := httptest.NewRecorder()
+	handler.AcceptInvitation(acceptRecorder, acceptRequest)
+	if acceptRecorder.Code != http.StatusOK || service.acceptedToken != "opaque-token" {
+		t.Fatalf("expected token acceptance for authenticated user, got status %d and token %q: %s", acceptRecorder.Code, service.acceptedToken, acceptRecorder.Body.String())
 	}
 }

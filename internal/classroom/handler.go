@@ -215,14 +215,17 @@ func (h *Handler) ListParticipants(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusOK)
 }
 
-// CreateInvitation sends a time-limited invitation to a user.
+// CreateInvitation creates a time-limited invitation and returns its one-time link token.
 // @Summary Invite a user to a classroom
+// @Description The optional email restricts acceptance to an account with that email. The returned token can be shared as an invitation link.
 // @Tags Classrooms
 // @Accept json
 // @Produce json
 // @Param id path int true "Classroom ID"
-// @Param invitation body CreateInvitationRequest true "Invited user"
+// @Param invitation body CreateInvitationRequest true "Optional invited account ID or email"
 // @Success 201 {object} InvitationResponse
+// @Failure 400 {object} apiresp.ErrorResponse "Invalid request or email"
+// @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
 // @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can invite users"
 // @Security BearerAuth
 // @Router /classrooms/{id}/invitations [post]
@@ -240,7 +243,7 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	response, err := h.service.CreateInvitation(userID, role, classroomID, request.UserID)
+	response, err := h.service.CreateInvitation(userID, role, classroomID, request.UserID, request.Email)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -248,26 +251,76 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusCreated)
 }
 
-// AcceptInvitation accepts an invitation belonging to the authenticated user.
+// ListInvitations lists classroom invitations and their current status.
+// @Summary List classroom invitations
+// @Tags Classrooms
+// @Produce json
+// @Param id path int true "Classroom ID"
+// @Success 200 {array} InvitationResponse
+// @Failure 401 {object} apiresp.ErrorResponse "Unauthenticated"
+// @Failure 403 {object} apiresp.ErrorResponse "Only classroom managers can list invitations"
+// @Security BearerAuth
+// @Router /classrooms/{id}/invitations [get]
+func (h *Handler) ListInvitations(w http.ResponseWriter, r *http.Request) {
+	userID, role, ok := authContext(w, r)
+	if !ok {
+		return
+	}
+	classroomID, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	response, err := h.service.ListInvitations(userID, role, classroomID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusOK)
+}
+
+// GetInvitationPreview returns the classroom details for a valid invitation link.
+// @Summary Preview a classroom invitation
+// @Tags Classrooms
+// @Produce json
+// @Param token path string true "Invitation link token"
+// @Success 200 {object} InvitationPreviewResponse
+// @Failure 404 {object} apiresp.ErrorResponse "Invitation not found"
+// @Failure 410 {object} apiresp.ErrorResponse "Invitation expired or revoked"
+// @Router /classroom-invitations/{token} [get]
+func (h *Handler) GetInvitationPreview(w http.ResponseWriter, r *http.Request) {
+	token := mux.Vars(r)["token"]
+	response, err := h.service.GetInvitationByToken(token)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, response, http.StatusOK)
+}
+
+// AcceptInvitation accepts an invitation for the authenticated account.
 // @Summary Accept a classroom invitation
 // @Tags Classrooms
 // @Produce json
-// @Param id path int true "Invitation ID"
+// @Param token path string true "Invitation token (numeric legacy invitation IDs remain supported)"
 // @Success 200 {object} ParticipantResponse
 // @Failure 403 {object} apiresp.ErrorResponse "Invitation belongs to another user"
 // @Failure 410 {object} apiresp.ErrorResponse "Invitation is expired or revoked"
 // @Security BearerAuth
-// @Router /classroom-invitations/{id}/accept [post]
+// @Router /classroom-invitations/{token}/accept [post]
 func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	userID, _, ok := authContext(w, r)
 	if !ok {
 		return
 	}
-	invitationID, ok := pathID(w, r, "id")
-	if !ok {
-		return
+	invitationPathValue := mux.Vars(r)["token"]
+	invitationID, parseErr := strconv.ParseUint(invitationPathValue, 10, 32)
+	var response ParticipantResponse
+	var err error
+	if parseErr == nil && invitationID > 0 {
+		response, err = h.service.AcceptInvitation(userID, uint(invitationID))
+	} else {
+		response, err = h.service.AcceptInvitationByToken(userID, invitationPathValue)
 	}
-	response, err := h.service.AcceptInvitation(userID, invitationID)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -524,6 +577,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		apiresp.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 	case errors.Is(err, ErrForbidden):
 		apiresp.WriteError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
+	case errors.Is(err, ErrInvitationEmailMismatch):
+		apiresp.WriteError(w, http.StatusForbidden, "INVITATION_EMAIL_MISMATCH", err.Error())
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidQuestionSet), errors.Is(err, ErrQuestionSetEmpty):
 		apiresp.WriteError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, ErrQuestionSetForbidden):
