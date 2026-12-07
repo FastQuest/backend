@@ -27,24 +27,27 @@ func applyFilters(query *gorm.DB, filter QuestionFilterDTO) *gorm.DB {
 		query = query.Where("topic = ?", filter.Topic)
 	}
 
+	// source and year both read source_exam_instance: join it only once, or
+	// PostgreSQL rejects the query (table specified more than once, 42712).
+	yearInt, yearErr := strconv.Atoi(filter.Year)
+	hasYear := filter.Year != "" && yearErr == nil
+
 	if filter.Source != "" {
 		query = query.Joins("JOIN source_exam_instance ON source_exam_instance.id = question.source_exam_instance_id").
 			Where("source_exam_instance.source_id = ?", filter.Source)
+	} else if hasYear {
+		query = query.Joins("LEFT JOIN source_exam_instance ON source_exam_instance.id = question.source_exam_instance_id")
 	}
 
 	if filter.SourceExamInstanceID != "" {
 		query = query.Where("question.source_exam_instance_id = ?", filter.SourceExamInstanceID)
 	}
 
-	if filter.Year != "" {
-		if yearInt, err := strconv.Atoi(filter.Year); err == nil {
-			query = query.
-				Joins("LEFT JOIN source_exam_instance ON source_exam_instance.id = question.source_exam_instance_id").
-				Where("source_exam_instance.year = ? OR EXTRACT(YEAR FROM question.created_at) = ?",
-					yearInt,
-					yearInt,
-				)
-		}
+	if hasYear {
+		query = query.Where("source_exam_instance.year = ? OR EXTRACT(YEAR FROM question.created_at) = ?",
+			yearInt,
+			yearInt,
+		)
 	}
 
 	if filter.List != "" {
