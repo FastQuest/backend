@@ -66,6 +66,22 @@ func TestApplyFiltersBuildsEachClause(t *testing.T) {
 	}
 }
 
+func TestApplyFiltersJoinsSourceExamInstanceOnceForSourceAndYear(t *testing.T) {
+	got := filteredSQL(t, QuestionFilterDTO{Subject: "16", Source: "4", Year: "2023"})
+
+	if n := strings.Count(got, "JOIN source_exam_instance"); n != 1 {
+		t.Fatalf("expected source_exam_instance to be joined once, got %d in %s", n, got)
+	}
+	for _, fragment := range []string{
+		`source_exam_instance.source_id = '4'`,
+		`source_exam_instance.year = 2023 OR EXTRACT(YEAR FROM question.created_at) = 2023`,
+	} {
+		if !strings.Contains(got, fragment) {
+			t.Fatalf("expected %q in %s", fragment, got)
+		}
+	}
+}
+
 func TestParseFilterReadsSourceExamInstanceID(t *testing.T) {
 	query := url.Values{
 		"source":                  {"1"},
